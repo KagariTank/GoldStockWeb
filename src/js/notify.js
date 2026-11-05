@@ -148,13 +148,23 @@ export function fireNotify(title, body, level, isFileProtocol, selectedVoice) {
 }
 
 // Mac SpeechSynthesis修复：队列播放 + 状态恢复
-let _speechBusySince = 0; // 记录 _speechBusy 变为 true 的时间
+let _speechBusySince = 0; // 记录 _speechBusy 变为 true / 最近一次播放进度的时间
+
+// 根据文本长度估算合理的播放预算（毫秒）
+// 中文 TTS rate=1.0 约 4~5 字/秒，按 4 字/秒保守估算，另加 8 秒引擎启动缓冲
+// 限制在 15s ~ 90s 之间，避免极短/极长文本的边界问题
+function estimateSpeechTimeout(text) {
+  const len = (text || '').length;
+  const base = Math.ceil((len / 4) * 1000) + 8000;
+  return Math.min(90000, Math.max(15000, base));
+}
 
 function processNextSpeech(selectedVoice) {
-  // 如果 _speechBusy 卡死超过 15 秒，强制重置（兜底机制）
+  // 如果 _speechBusy 卡死超过 30 秒，强制重置（兜底机制）
+  // 注：播放过程中 onstart/onboundary 会刷新 _speechBusySince，正常长语音不会被误判
   if (_speechBusy) {
-    if (Date.now() - _speechBusySince > 15000) {
-      console.warn('_speechBusy 卡死超过 15 秒，强制重置');
+    if (Date.now() - _speechBusySince > 30000) {
+      console.warn('_speechBusy 卡死超过 30 秒，强制重置');
       _speechBusy = false;
     } else {
       return;
@@ -204,41 +214,75 @@ function processNextSpeech(selectedVoice) {
 
     let completed = false;
     const startTime = Date.now();
+    // 播放预算：按文本长度动态估算，而非固定 8 秒
+    const budgetMs = estimateSpeechTimeout(text);
+    let deadline = startTime + budgetMs;
+    let watchdog = null;
 
-    // 超时检测：如果 8 秒内还没播放完，强制结束并播放 beep，继续队列
-    const timeout = setTimeout(() => {
-      if (!completed) {
-        const elapsed = Date.now() - startTime;
-        console.warn(`语音播放超时(${elapsed}ms)，强制结束`);
-        completed = true;
-        window.speechSynthesis.cancel();
-        _speechBusy = false;
-        playBeep(level);
-        setTimeout(() => processNextSpeech(selectedVoice), 200);
+    const clearWatchdog = () => {
+      if (watchdog) {
+        clearTimeout(watchdog);
+        watchdog = null;
       }
-    }, 8000);
+    };
+
+    // 结束当前语音并继续队列；aborted=true 时才 cancel 引擎
+    const finishSpeech = (aborted, reason) => {
+      if (completed) return;
+      completed = true;
+      clearWatchdog();
+      if (aborted) {
+        const elapsed = Date.now() - startTime;
+        console.warn(`语音${reason || '超时'}(${elapsed}ms)，强制结束`);
+        try { window.speechSynthesis.cancel(); } catch (e) { console.warn('取消语音失败:', e); }
+        playBeep(level);
+      }
+      _speechBusy = false;
+      setTimeout(() => processNextSpeech(selectedVoice), 200);
+    };
+
+    // 看门狗：到 deadline 仍未结束则视为超时
+    const armWatchdog = () => {
+      clearWatchdog();
+      const remaining = Math.max(deadline - Date.now(), 0);
+      watchdog = setTimeout(() => {
+        if (completed) return;
+        // 心跳：只要看门狗还在正常轮询，就刷新 busy 时间，避免 30s 兜底误判卡死
+        _speechBusySince = Date.now();
+        if (Date.now() < deadline) { armWatchdog(); return; }
+        finishSpeech(true, '播放超时');
+      }, remaining + 50);
+    };
+
+    // 收到播放进度（onstart/onboundary）时续期：只要引擎还在推进就不打断
+    const extendDeadline = () => {
+      if (completed) return;
+      _speechBusySince = Date.now(); // 心跳，防止 busy 兜底误判卡死
+      deadline = Math.max(deadline, Date.now() + 10000); // 每次进度后再给 10 秒
+      // 硬上限：单条语音最长 90 秒，防止引擎永远播不完
+      deadline = Math.min(deadline, startTime + 90000);
+      armWatchdog();
+    };
+
+    armWatchdog();
 
     utter.onstart = () => {
-      // 无操作（保留占位，避免引擎在某些浏览器上忽略无监听器的 utterance）
+      extendDeadline();
+    };
+
+    utter.onboundary = () => {
+      extendDeadline();
     };
 
     utter.onend = () => {
-      completed = true;
-      clearTimeout(timeout);
-      _speechBusy = false;
-      // 延迟一下再处理下一条，给引擎喘息时间
-      setTimeout(() => processNextSpeech(selectedVoice), 200);
+      finishSpeech(false);
     };
 
     utter.onerror = (e) => {
       if (!completed) {
         const elapsed = Date.now() - startTime;
         console.error(`语音播放错误(${elapsed}ms):`, e.error, e);
-        completed = true;
-        clearTimeout(timeout);
-        _speechBusy = false;
-        playBeep(level);
-        setTimeout(() => processNextSpeech(selectedVoice), 200);
+        finishSpeech(true, '播放错误');
       }
     };
 
@@ -253,11 +297,7 @@ function processNextSpeech(selectedVoice) {
           window.speechSynthesis.speak(utter);
         } catch (e) {
           console.error('语音合成调用失败:', e);
-          completed = true;
-          clearTimeout(timeout);
-          _speechBusy = false;
-          playBeep(level);
-          setTimeout(() => processNextSpeech(selectedVoice), 200);
+          finishSpeech(true, '调用失败');
         }
       }, 150);
     } else {
@@ -265,11 +305,7 @@ function processNextSpeech(selectedVoice) {
         window.speechSynthesis.speak(utter);
       } catch (e) {
         console.error('语音合成调用失败:', e);
-        completed = true;
-        clearTimeout(timeout);
-        _speechBusy = false;
-        playBeep(level);
-        setTimeout(() => processNextSpeech(selectedVoice), 200);
+        finishSpeech(true, '调用失败');
       }
     }
   };
