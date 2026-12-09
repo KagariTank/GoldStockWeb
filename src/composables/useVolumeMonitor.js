@@ -87,6 +87,12 @@ function formatPercent(val) {
   return (val >= 0 ? '+' : '') + val.toFixed(2) + '%'
 }
 
+// 斜率（元/分钟）格式化为 亿/分
+function formatSlope(val) {
+  if (val === null || val === undefined || isNaN(val)) return '-'
+  return (val / 1e8).toFixed(2) + '亿/分'
+}
+
 // 判断分钟数据点是否完整（该分钟已收满）
 // 规则：只有当前时间已经进入下一分钟，该分钟点才算完整；
 // 11:30 / 15:00 这类收盘点到达后即可视为完整。
@@ -127,62 +133,108 @@ function getLastCompleteIndex(data) {
 
 const WINDOW = 5  // 最近5分钟窗口
 
-// 趋势判断参数（用于表格每行趋势列）
-const TREND_WINDOW = 3       // 动量回看窗口（分钟）
-const RATIO_EXPAND = 1.1     // 放量阈值
-const RATIO_SHRINK = 0.9     // 缩量阈值
-// 动量阈值：3分钟内累计差额(turnoverChange)变化超过 20亿(2e10元)视为有方向
-// 用差额变化而非比率变化，因为累计比率变化极慢，无法反映短期趋势
-const MOMENTUM_CHANGE_THRESH = 2e10
+// 量能强度判定参数
+// 强度用「近 N 分钟斜率比」衡量：今日每分钟增量 / 昨日同期每分钟增量，
+// 天然剔除早盘、尾盘等时段效应；水平仍用累计比率（今日总量是昨日的几成）
+const SLOPE_WINDOW = 5      // 斜率计算窗口（分钟）
+const SLOPE_STRONG = 1.5    // 显著放量：斜率比 ≥ 1.5
+const SLOPE_EXPAND = 1.1    // 温和放量：斜率比 ≥ 1.1
+const SLOPE_FLAT_LOW = 0.9  // 平稳下沿
+const SLOPE_SHRINK = 0.6    // 明显缩量：斜率比 < 0.6
+const ACCEL_UP = 1.3        // 较上一窗口加速（斜率比提升 ≥ 30%）
+const ACCEL_DOWN = 0.77     // 较上一窗口减速（斜率比下降 ≥ 23%）
+// 累计比率（水平）分档
+const LEVEL_EXPAND = 1.3
+const LEVEL_SHRINK = 0.7
 
 // 计算单行趋势标签
-// ratio: 当前累计比率(今日/昨日)
-// change: 当前累计差额(今日-昨日，单位元，负值=缩量)
-// prevChange: TREND_WINDOW 分钟前的累计差额
-function computeTrendLabel(ratio, change, prevChange) {
+// ratio: 当前累计比率(今日/昨日) —— 量能水平
+// slopeRatio: 近 SLOPE_WINDOW 分钟斜率比 —— 量能强度
+// slopeAccel: 斜率比相对上一窗口的倍数 —— 量能加速度
+function computeTrendLabel(ratio, slopeRatio, slopeAccel) {
   if (ratio == null) return { label: '-', cls: 'text-muted-foreground' }
 
-  // 无前值时仅根据绝对水平判断
-  if (prevChange == null || change == null) {
-    if (ratio >= 1.3) return { label: '放量', cls: 'text-red-500' }
-    if (ratio < 0.7) return { label: '缩量', cls: 'text-green-500' }
+  // 开盘初期数据不足，退回只看累计水平
+  if (slopeRatio == null) {
+    if (ratio >= LEVEL_EXPAND) return { label: '放量', cls: 'text-red-500' }
+    if (ratio < LEVEL_SHRINK) return { label: '缩量', cls: 'text-green-500' }
     return { label: '平稳', cls: 'text-muted-foreground' }
   }
 
-  // 差额变化：>0 表示差额收窄(量能改善)，<0 表示差额扩大(量能恶化)
-  const changeDelta = change - prevChange
-  const isExpanding = ratio > RATIO_EXPAND
-  const isShrinking = ratio < RATIO_SHRINK
-  const momentumUp = changeDelta > MOMENTUM_CHANGE_THRESH    // 量能改善
-  const momentumDown = changeDelta < -MOMENTUM_CHANGE_THRESH // 量能恶化
+  const accelUp = slopeAccel != null && slopeAccel >= ACCEL_UP
+  const accelDown = slopeAccel != null && slopeAccel <= ACCEL_DOWN
 
-  if (isExpanding) {
-    if (momentumUp) return { label: '放量加速', cls: 'text-red-600 font-semibold' }
-    if (momentumDown) return { label: '放量减弱', cls: 'text-orange-500' }
-    return { label: '放量', cls: 'text-red-500' }
+  // 水平：累计放量
+  if (ratio >= LEVEL_EXPAND) {
+    if (slopeRatio >= SLOPE_EXPAND) {
+      return accelUp
+        ? { label: '放量加速', cls: 'text-red-600 font-semibold' }
+        : { label: '放量', cls: 'text-red-500' }
+    }
+    if (slopeRatio >= SLOPE_FLAT_LOW) return { label: '放量走平', cls: 'text-orange-500' }
+    if (slopeRatio >= SLOPE_SHRINK) return { label: '放量衰减', cls: 'text-orange-400' }
+    return { label: '放量转缩', cls: 'text-teal-500' }
   }
-  if (isShrinking) {
-    if (momentumDown) return { label: '缩量加剧', cls: 'text-green-600 font-semibold' }
-    if (momentumUp) return { label: '缩量收窄', cls: 'text-teal-500' }
+
+  // 水平：累计缩量
+  if (ratio < LEVEL_SHRINK) {
+    if (slopeRatio >= SLOPE_EXPAND) return { label: '缩量收窄', cls: 'text-teal-500' }
+    if (slopeRatio < SLOPE_SHRINK) {
+      return accelDown
+        ? { label: '缩量加剧', cls: 'text-green-600 font-semibold' }
+        : { label: '缩量', cls: 'text-green-500' }
+    }
     return { label: '缩量', cls: 'text-green-500' }
   }
-  // 正常区间 0.9~1.1
-  if (momentumUp) return { label: '温和放量', cls: 'text-orange-400' }
-  if (momentumDown) return { label: '温和缩量', cls: 'text-teal-400' }
-  return { label: '平稳', cls: 'text-muted-foreground' }
+
+  // 水平正常：由强度决定放量/缩量
+  if (slopeRatio >= SLOPE_STRONG) return { label: '放量', cls: 'text-red-500' }
+  if (slopeRatio >= SLOPE_EXPAND) return { label: '温和放量', cls: 'text-orange-400' }
+  if (slopeRatio >= SLOPE_FLAT_LOW) return { label: '平稳', cls: 'text-muted-foreground' }
+  if (slopeRatio >= SLOPE_SHRINK) return { label: '温和缩量', cls: 'text-teal-400' }
+  return { label: '缩量', cls: 'text-green-500' }
 }
 
-// 为分钟数据数组中每个有效点计算趋势标签
+// 为分钟数据数组中每个有效点计算斜率、斜率比、加速度和趋势标签
 function enrichTrends(data) {
   const validIdxs = []
   for (let i = 0; i < data.length; i++) {
     if (data[i].hasData && data[i].ratio != null) validIdxs.push(i)
   }
+
+  const slopeRatioBySeq = new Array(validIdxs.length).fill(null)
+
   for (let vi = 0; vi < validIdxs.length; vi++) {
-    const i = validIdxs[vi]
-    const prevVi = vi - TREND_WINDOW
-    const prevChange = prevVi >= 0 ? data[validIdxs[prevVi]].turnoverChange : null
-    data[i].trend = computeTrendLabel(data[i].ratio, data[i].turnoverChange, prevChange)
+    const cur = data[validIdxs[vi]]
+    cur.slope = null
+    cur.slopeYest = null
+    cur.slopeRatio = null
+    cur.slopeAccel = null
+
+    if (vi < SLOPE_WINDOW) continue
+    const base = data[validIdxs[vi - SLOPE_WINDOW]]
+    const minutes = (cur.ts - base.ts) / 60000
+    if (!(minutes > 0)) continue
+
+    const incToday = cur.todayVol - base.todayVol
+    const incYest = cur.yestVol - base.yestVol
+    if (incToday < 0 || incYest <= 0) continue
+
+    cur.slope = incToday / minutes          // 元/分钟
+    cur.slopeYest = incYest / minutes       // 元/分钟
+    cur.slopeRatio = incToday / incYest     // 同窗口，时间跨度相消
+    slopeRatioBySeq[vi] = cur.slopeRatio
+
+    // 与再前一个窗口的斜率比对比，得到加速度
+    const prevRatio = slopeRatioBySeq[vi - SLOPE_WINDOW]
+    if (prevRatio != null && prevRatio > 0) {
+      cur.slopeAccel = cur.slopeRatio / prevRatio
+    }
+  }
+
+  for (const vi of validIdxs) {
+    const d = data[vi]
+    d.trend = computeTrendLabel(d.ratio, d.slopeRatio, d.slopeAccel)
   }
   return data
 }
@@ -329,7 +381,7 @@ function analyzeTrend() {
   const lastPoint = completedData[completedData.length - 1]
   const cumRatio = lastPoint.yestVol > 0 ? lastPoint.todayVol / lastPoint.yestVol : 1
 
-  // ========== 辅助参考：增量比率（最近5分钟变化情况）==========
+  // ========== 强度：近 WINDOW 分钟斜率比（当下每分钟成交强度）==========
   const recent = completedData.slice(-WINDOW)
   if (recent.length < WINDOW / 2) {
     trendStatus.value = ''
@@ -341,54 +393,70 @@ function analyzeTrend() {
   const lastRecent = recent[recent.length - 1]
   const todayIncrement = lastRecent.todayVol - firstRecent.todayVol
   const yestIncrement = lastRecent.yestVol - firstRecent.yestVol
-  const incRatio = yestIncrement > 0 ? todayIncrement / yestIncrement : 1
+  const slopeRatio = yestIncrement > 0 ? todayIncrement / yestIncrement : 1
 
-  if (!isFinite(cumRatio) || isNaN(cumRatio) || !isFinite(incRatio) || isNaN(incRatio)) {
+  // 加速度：当前窗口斜率比 / 再前一个窗口斜率比
+  let slopeAccel = null
+  if (completedData.length >= WINDOW * 2) {
+    const prevWindow = completedData.slice(-WINDOW * 2, -WINDOW)
+    const prevFirst = prevWindow[0]
+    const prevLast = prevWindow[prevWindow.length - 1]
+    const prevTodayInc = prevLast.todayVol - prevFirst.todayVol
+    const prevYestInc = prevLast.yestVol - prevFirst.yestVol
+    if (prevTodayInc > 0 && prevYestInc > 0) {
+      const prevRatio = prevTodayInc / prevYestInc
+      if (prevRatio > 0) slopeAccel = slopeRatio / prevRatio
+    }
+  }
+
+  if (!isFinite(cumRatio) || isNaN(cumRatio) || !isFinite(slopeRatio) || isNaN(slopeRatio)) {
     trendStatus.value = ''
     trendLabel.value = '数据异常'
     return
   }
 
   // ========== 综合判断逻辑 ==========
-  // 用累计比率判断"整体趋势方向"，增量比率判断"变化程度"
+  // 水平（累计比率）决定大方向，强度（近5分钟斜率比）决定当下是否真的在放量/缩量
+  const levelText = `今日为昨日 ${(cumRatio * 100).toFixed(0)}%`
+  const strengthText = `近${WINDOW}分钟斜率比 ${(slopeRatio * 100).toFixed(0)}%`
   let status = 'stable'
   let label = ''
 
-  if (cumRatio < 0.7) {
+  if (cumRatio < LEVEL_SHRINK) {
     // 整体明显缩量 (< 70%)
-    if (cumRatio < 0.5) {
-      status = 'extreme_shrinking'
-      label = `极端缩量（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
+    status = cumRatio < 0.5 ? 'extreme_shrinking' : 'shrinking'
+    if (slopeRatio >= SLOPE_EXPAND) {
+      label = `缩量收窄（${levelText}，${strengthText}）`
     } else {
-      status = 'shrinking'
-      label = `缩量趋势（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
+      label = `${cumRatio < 0.5 ? '极端缩量' : '缩量趋势'}（${levelText}，${strengthText}）`
     }
-  } else if (cumRatio > 1.3) {
+  } else if (cumRatio > LEVEL_EXPAND) {
     // 整体明显放量 (> 130%)
-    if (cumRatio > 2.0) {
-      status = 'extreme_expanding'
-      label = `极端放量（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
+    status = cumRatio > 2.0 ? 'extreme_expanding' : 'expanding'
+    if (slopeRatio < SLOPE_SHRINK) {
+      label = `放量衰减（${levelText}，${strengthText}）`
     } else {
-      status = 'expanding'
-      label = `放量趋势（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
-    }
-  } else if (cumRatio >= 0.7 && cumRatio <= 1.3) {
-    // 整体接近正常（70%-130%），用增量比率判断是否有趋势
-    if (incRatio > 2.0 && cumRatio > 1.0) {
-      // 整体正常但最近放量加速
-      status = 'expanding'
-      label = `温和放量（今日 ${(cumRatio * 100).toFixed(0)}%，近${WINDOW}分钟加速至 ${(incRatio * 100).toFixed(0)}%）`
-    } else if (incRatio < 0.5 && cumRatio < 1.0) {
-      // 整体正常但最近缩量加速
-      status = 'shrinking'
-      label = `温和缩量（今日 ${(cumRatio * 100).toFixed(0)}%，近${WINDOW}分钟降至 ${(incRatio * 100).toFixed(0)}%）`
-    } else {
-      status = 'stable'
-      label = `量能平稳（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
+      label = `${cumRatio > 2.0 ? '极端放量' : '放量趋势'}（${levelText}，${strengthText}）`
     }
   } else {
-    status = 'stable'
-    label = `量能平稳（今日为昨日 ${(cumRatio * 100).toFixed(0)}%）`
+    // 整体接近正常（70%-130%）：由近5分钟斜率比判断量能强度
+    if (slopeRatio >= SLOPE_EXPAND) {
+      status = 'expanding'
+      label = slopeAccel != null && slopeAccel >= ACCEL_UP
+        ? `放量加速（${levelText}，${strengthText}，较上一窗口提升 ${((slopeAccel - 1) * 100).toFixed(0)}%）`
+        : `温和放量（${levelText}，${strengthText}）`
+    } else if (slopeRatio >= SLOPE_FLAT_LOW) {
+      status = 'stable'
+      label = `量能平稳（${levelText}，${strengthText}）`
+    } else if (slopeRatio >= SLOPE_SHRINK) {
+      status = 'shrinking'
+      label = `温和缩量（${levelText}，${strengthText}）`
+    } else {
+      status = 'shrinking'
+      label = slopeAccel != null && slopeAccel <= ACCEL_DOWN
+        ? `缩量加剧（${levelText}，${strengthText}，较上一窗口下降 ${((1 - slopeAccel) * 100).toFixed(0)}%）`
+        : `缩量趋势（${levelText}，${strengthText}）`
+    }
   }
 
   trendStatus.value = status
@@ -856,6 +924,7 @@ export function useVolumeMonitor() {
     fetchData,
     toggleAutoRefresh,
     formatVolume,
-    formatPercent
+    formatPercent,
+    formatSlope
   }
 }

@@ -37,16 +37,19 @@
           <div>⚠️ <span class="text-foreground font-medium">极端缩量</span>　今日累计 < 昨日 50%</div>
           <div>🔥 <span class="text-foreground font-medium">极端放量</span>　今日累计 > 昨日 200%</div>
         </div>
-        <div class="font-medium mt-3 mb-2">趋势变化告警（先看累计比率判断整体，再看增量比率判断变化）</div>
+        <div class="font-medium mt-3 mb-2">量能强度判定（水平看累计比率，强度看近5分钟斜率比，加速度看与上一窗口对比）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
-          <div>📈 <span class="text-foreground font-medium">绿转红</span>　累计比率由 <1 转为 >1（缩量转放量）</div>
-          <div>📉 <span class="text-foreground font-medium">红转绿</span>　累计比率由 >1 转为 <1（放量转缩量）</div>
-          <div>🚀 <span class="text-foreground font-medium">放量加速</span>　整体放量 + 近5分钟增量加速 > 5%</div>
-          <div>⚠️ <span class="text-foreground font-medium">缩量加速</span>　整体缩量 + 近5分钟增量下降 > 5%</div>
-          <div>📉 <span class="text-foreground font-medium">放量减弱</span>　整体放量 + 近5分钟增速放缓 > 5%</div>
-          <div>📈 <span class="text-foreground font-medium">缩量减弱</span>　整体缩量 + 近5分钟缩量收窄 > 5%</div>
-          <div>📈 <span class="text-foreground font-medium">温和放量</span>　整体接近正常 + 近5分钟放量加速</div>
-          <div>📉 <span class="text-foreground font-medium">温和缩量</span>　整体接近正常 + 近5分钟缩量加速</div>
+          <div>📏 <span class="text-foreground font-medium">斜率比</span>　近5分钟今日每分钟增量 ÷ 昨日同期每分钟增量</div>
+          <div>📈 <span class="text-foreground font-medium">放量加速</span>　累计正常/放量 + 斜率比 ≥1.1 且较上一窗口提升 ≥30%</div>
+          <div>📈 <span class="text-foreground font-medium">温和放量</span>　累计正常 + 斜率比 1.1–1.5</div>
+          <div>🚀 <span class="text-foreground font-medium">放量</span>　累计正常 + 斜率比 ≥1.5</div>
+          <div>➡️ <span class="text-foreground font-medium">量能平稳</span>　累计正常 + 斜率比 0.9–1.1</div>
+          <div>📉 <span class="text-foreground font-medium">温和缩量</span>　累计正常 + 斜率比 0.6–0.9</div>
+          <div>⚠️ <span class="text-foreground font-medium">缩量加剧</span>　累计正常/缩量 + 斜率比 <0.6 且较上一窗口下降 ≥23%</div>
+          <div>📊 <span class="text-foreground font-medium">放量走平</span>　累计放量 + 斜率比 0.9–1.1</div>
+          <div>📉 <span class="text-foreground font-medium">放量衰减</span>　累计放量 + 斜率比 0.6–0.9</div>
+          <div>🔄 <span class="text-foreground font-medium">放量转缩</span>　累计放量 + 斜率比 <0.6</div>
+          <div>📈 <span class="text-foreground font-medium">缩量收窄</span>　累计缩量 + 斜率比 ≥1.1</div>
         </div>
         <div class="font-medium mt-3 mb-2">极端比率告警（基于累计比率）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
@@ -114,6 +117,8 @@
               <TableHead label="今日成交量" class="w-[120px]" />
               <TableHead label="昨日成交量" class="w-[120px]" />
               <TableHead label="同比" class="w-[100px]" />
+              <TableHead label="斜率" class="w-[110px]" />
+              <TableHead label="斜率比" class="w-[100px]" />
               <TableHead label="趋势" class="w-[80px]" />
             </TableRow>
           </TableHeader>
@@ -138,6 +143,26 @@
                   :class="row.ratio >= 1 ? 'text-red-500' : 'text-green-500'"
                 >
                   {{ (row.ratio * 100).toFixed(0) }}%
+                </span>
+              </TableCell>
+              <TableCell>
+                <span v-if="row.slope == null" class="font-mono text-muted-foreground">-</span>
+                <span
+                  v-else
+                  class="font-mono text-sm"
+                  :title="`今日 ${formatSlope(row.slope)} · 昨日 ${formatSlope(row.slopeYest)}`"
+                >
+                  {{ formatSlope(row.slope) }}
+                </span>
+              </TableCell>
+              <TableCell>
+                <span v-if="row.slopeRatio == null" class="font-mono text-muted-foreground">-</span>
+                <span
+                  v-else
+                  class="font-mono font-semibold"
+                  :class="row.slopeRatio >= 1 ? 'text-red-500' : 'text-green-500'"
+                >
+                  {{ (row.slopeRatio * 100).toFixed(0) }}%
                 </span>
               </TableCell>
               <TableCell>
@@ -179,7 +204,8 @@ const {
   vsYesterdaySamePeriod,
   fetchData,
   toggleAutoRefresh,
-  formatVolume
+  formatVolume,
+  formatSlope
 } = useVolumeMonitor()
 
 const showRules = ref(false)
