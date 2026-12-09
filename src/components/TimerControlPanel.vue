@@ -85,7 +85,7 @@
               </span>
             </div>
             <div class="text-xs text-muted-foreground mt-0.5 flex items-center gap-2">
-              <span>间隔 {{ timer.refreshInterval }}s</span>
+              <span>{{ timer.alignToMinute ? '整分钟对齐刷新' : `间隔 ${timer.refreshInterval.value}s` }}</span>
               <span v-if="timer.isActive.value">
                 下次刷新 <span class="font-mono text-foreground">{{ timer.countdown.value }}s</span>
               </span>

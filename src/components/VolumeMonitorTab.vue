@@ -7,7 +7,7 @@
         :variant="autoRefresh ? 'success' : 'outline'"
         @click="toggleAutoRefresh"
       >
-        {{ autoRefresh ? `自动刷新 ${countdown}s` : `${refreshInterval}s自动刷新` }}
+        {{ autoRefresh ? `整分钟刷新 ${countdown}s` : '整分钟自动刷新' }}
       </Button>
       <Button
         :variant="alertEnabled ? 'default' : 'outline'"
@@ -173,7 +173,6 @@ const {
   alertEnabled,
   autoRefresh,
   countdown,
-  refreshInterval,
   todayTotal,
   yesterdayTotal,
   predictTotal,

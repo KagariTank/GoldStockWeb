@@ -35,14 +35,16 @@ let _prevCloseVsAvg = ''       // 上一次收盘价与均价关系: 'above' | '
 let _lastCrossTime = 0         // 上次交叉检测时间戳
 
 // 自动刷新 - 使用统一定时器管理
+// 整分钟对齐刷新：刷新时刻固定在每个整分钟边界 + 3 秒，
+// 避免抓到未收满的当前分钟点，保证每次刷新的量能数据完整可用
 const _volumeTimer = createAutoRefreshTimer('volume', {
   onRefresh: () => {
     if (!loading.value) fetchData()
-    // 每次刷新时检查是否需要调整频率（替代模块级 setInterval）
-    updateRefreshInterval()
   },
   refreshInterval: 60,
   initialCountdown: 60,
+  alignToMinute: true,
+  alignOffsetSeconds: 3,
   shouldRefresh: () => !loading.value,
   onStart: () => {
     initAudio()
@@ -67,25 +69,6 @@ const _volumeTimer = createAutoRefreshTimer('volume', {
   }
 })
 
-// 动态刷新频率：交易时段15s，非交易时段60s
-function updateRefreshInterval() {
-  if (!_volumeTimer.isActive.value) return
-  const now = new Date()
-  const hour = now.getHours()
-  const minute = now.getMinutes()
-  const timeOfDay = hour * 60 + minute
-  
-  const isMorningSession = timeOfDay >= 9 * 60 + 30 && timeOfDay <= 11 * 60 + 30
-  const isAfternoonSession = timeOfDay >= 13 * 60 && timeOfDay <= 15 * 60
-  const isTradingTime = isMorningSession || isAfternoonSession
-  
-  const newInterval = isTradingTime ? 15 : 60
-  
-  if (_volumeTimer.refreshInterval.value !== newInterval) {
-    _volumeTimer.updateInterval(newInterval)
-  }
-}
-
 const autoRefresh = _volumeTimer.isActive
 const countdown = _volumeTimer.countdown
 
@@ -104,25 +87,24 @@ function formatPercent(val) {
   return (val >= 0 ? '+' : '') + val.toFixed(2) + '%'
 }
 
-// 判断分钟数据点是否完整
-// 规则：对于时间点 "HH:MM"，只有当当前时间已经过了这个分钟才算完整
-// 为了安全起见，要求至少过了 30 秒，确保 API 数据已更新
+// 判断分钟数据点是否完整（该分钟已收满）
+// 规则：只有当前时间已经进入下一分钟，该分钟点才算完整；
+// 11:30 / 15:00 这类收盘点到达后即可视为完整。
+// 整分钟对齐刷新时，最新一分钟的点仍是实时累计值，必须剔除，否则量能数据不完整、无参考意义。
 function isDataPointComplete(timeStr) {
-  if (!timeStr || !/^\d{2}:\d{2}$/.test(timeStr)) return true  // 无法判断时默认完整
+  if (!timeStr || /^\d{2}:\d{2}$/.test(timeStr) === false) return true  // 无法判断时默认完整
   const [hh, mm] = timeStr.split(':').map(Number)
   const now = new Date()
   const currentMinutes = now.getHours() * 60 + now.getMinutes()
   const dataPointMinutes = hh * 60 + mm
-  
-  // 如果是上午 11:30 或下午 15:00 这种收盘时间点，视为完整
-  if (dataPointMinutes === 11 * 60 + 30 || dataPointMinutes === 15 * 60) return true
-  
-  // 只有当前时间超过数据点时间 + 30秒才算完整
-  // 即：当前分钟 > 数据点分钟，或(当前分钟 == 数据点分钟 且 秒数 >= 30)
-  const currentSecs = now.getSeconds()
-  if (currentMinutes > dataPointMinutes) return true
-  if (currentMinutes === dataPointMinutes && currentSecs >= 30) return true
-  return false
+
+  // 上午 11:30 或下午 15:00 收盘点，到点即完整
+  if (dataPointMinutes === 11 * 60 + 30 || dataPointMinutes === 15 * 60) {
+    return currentMinutes >= dataPointMinutes
+  }
+
+  // 其他分钟点：当前时间已越过该分钟（进入下一分钟）才算完整
+  return currentMinutes > dataPointMinutes
 }
 
 // 获取最后一个完整的数据点索引
@@ -272,17 +254,18 @@ function computeMinuteData(rawPoints) {
       const [hh, mm] = timeStr.split(':').map(Number)
       const dataMinutes = hh * 60 + mm
       const isFuture = dataMinutes > currentMinutes
+      const complete = isDataPointComplete(timeStr) && !isFuture
       const ts = new Date(nowDate)
       ts.setHours(hh, mm, 0, 0)
       result.push({
         time: timeStr,
         ts: ts.getTime(),
-        todayVol: isFuture ? null : data.todayVol,
-        yestVol: isFuture ? null : data.yestVol,
-        turnoverChange: isFuture ? null : data.turnoverChange,
-        ratio: isFuture ? null : data.ratio,
+        todayVol: complete ? data.todayVol : null,
+        yestVol: complete ? data.yestVol : null,
+        turnoverChange: complete ? data.turnoverChange : null,
+        ratio: complete ? data.ratio : null,
         isFuture,
-        hasData: !isFuture
+        hasData: complete
       })
     }
     return result.sort((a, b) => a.ts - b.ts)
@@ -296,7 +279,8 @@ function computeMinuteData(rawPoints) {
   const result = fullDayTimestamps.map(({ ts, timeStr }) => {
     const data = apiDataMap.get(timeStr)  // 用时间字符串匹配，不受 API 时间戳日期偏差影响
     const isFuture = ts > now
-    const hasData = !!data && !isFuture && isTradingTime(ts)
+    // 当前分钟的累计值尚未收满，视为不完整数据，不参与展示与告警
+    const hasData = !!data && !isFuture && isTradingTime(ts) && isDataPointComplete(timeStr)
 
     return {
       time: timeStr,

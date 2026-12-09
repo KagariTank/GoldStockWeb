@@ -37,12 +37,23 @@ export function createAutoRefreshTimer(name, config) {
     initialCountdown = 30,
     onStart,
     onStop,
-    shouldRefresh
+    shouldRefresh,
+    alignToMinute = false,
+    alignOffsetSeconds = 3
   } = config
 
   const isActive = ref(false)
   const countdown = ref(initialCountdown)
   const intervalDuration = ref(refreshInterval)
+
+  // 整分钟对齐模式：刷新时刻固定在每个整分钟边界 + 缓冲秒数上，
+  // 而非从启动时刻起算的固定间隔，保证抓取到的 minute 数据已收满
+  const _alignOffsetMs = Math.max(0, Number(alignOffsetSeconds) || 0) * 1000
+  let _nextTargetAt = 0
+
+  function nextAlignedTarget(fromTs = Date.now()) {
+    return (Math.floor(fromTs / 60000) + 1) * 60000 + _alignOffsetMs
+  }
 
   let _timeoutId = null
   let _remainingMs = intervalDuration.value * 1000
@@ -57,6 +68,28 @@ export function createAutoRefreshTimer(name, config) {
     }
 
     const now = Date.now()
+
+    if (alignToMinute) {
+      const remainMs = _nextTargetAt - now
+      countdown.value = Math.max(0, Math.ceil(remainMs / 1000))
+
+      if (remainMs <= 0) {
+        // 触发刷新
+        const shouldDoRefresh = !shouldRefresh || shouldRefresh()
+        if (shouldDoRefresh) {
+          onRefresh && onRefresh()
+        }
+        // 目标直接推进到下一个整分钟边界
+        _nextTargetAt = nextAlignedTarget(now)
+        countdown.value = Math.max(0, Math.ceil((_nextTargetAt - Date.now()) / 1000))
+      }
+
+      // 临近整分钟边界时按剩余时间精确调度，避免 1s 轮询导致刷新延后
+      const remain = _nextTargetAt - Date.now()
+      scheduleNext(remain > 0 && remain < 1000 ? remain : 1000)
+      return
+    }
+
     const elapsed = now - _lastTickTime
     _lastTickTime = now
 
@@ -106,14 +139,23 @@ export function createAutoRefreshTimer(name, config) {
     countdown.value = intervalDuration.value
     _lastTickTime = Date.now()
 
+    if (alignToMinute) {
+      _nextTargetAt = nextAlignedTarget()
+      countdown.value = Math.max(0, Math.ceil((_nextTargetAt - Date.now()) / 1000))
+    }
+
     // 立即执行一次
     if (!_globalPause.value) {
       const shouldDoRefresh = !shouldRefresh || shouldRefresh()
       if (shouldDoRefresh) {
         onRefresh && onRefresh()
       }
-      _remainingMs = intervalDuration.value * 1000
-      countdown.value = intervalDuration.value
+      if (alignToMinute) {
+        countdown.value = Math.max(0, Math.ceil((_nextTargetAt - Date.now()) / 1000))
+      } else {
+        _remainingMs = intervalDuration.value * 1000
+        countdown.value = intervalDuration.value
+      }
     }
 
     // 启动定时器
@@ -142,12 +184,19 @@ export function createAutoRefreshTimer(name, config) {
   }
 
   function resetCountdown() {
+    if (alignToMinute) {
+      _nextTargetAt = nextAlignedTarget()
+      countdown.value = Math.max(0, Math.ceil((_nextTargetAt - Date.now()) / 1000))
+      return
+    }
     _remainingMs = intervalDuration.value * 1000
     countdown.value = intervalDuration.value
   }
 
   function setInterval(newInterval) {
     intervalDuration.value = newInterval
+    // 整分钟对齐模式下刷新节奏由整分钟边界决定，间隔参数不参与调度
+    if (alignToMinute) return
     countdown.value = newInterval
     if (isActive.value) {
       _remainingMs = newInterval * 1000
@@ -162,6 +211,7 @@ export function createAutoRefreshTimer(name, config) {
     toggle,
     resetCountdown,
     refreshInterval: intervalDuration,
+    alignToMinute,
     name,
     updateInterval: setInterval
   }
@@ -225,6 +275,7 @@ export function getAllTimers() {
       isActive: t.handle.isActive,
       countdown: t.handle.countdown,
       refreshInterval: t.handle.refreshInterval,
+      alignToMinute: t.handle.alignToMinute,
       handle: t.handle
     })
   }
