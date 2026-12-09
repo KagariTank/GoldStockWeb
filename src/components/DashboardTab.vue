@@ -366,8 +366,8 @@ const diffChartOption = computed(() => {
         symbol: 'none',
         showSymbol: false,
         connectNulls: true,
-        lineStyle: { width: 1.5, color: '#faad14' },
-        itemStyle: { color: '#faad14' }
+        lineStyle: { width: 1.5, color: '#722ed1' },
+        itemStyle: { color: '#722ed1' }
       }
     ]
   }

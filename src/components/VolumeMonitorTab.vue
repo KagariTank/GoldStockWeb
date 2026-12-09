@@ -37,19 +37,17 @@
           <div>⚠️ <span class="text-foreground font-medium">极端缩量</span>　今日累计 < 昨日 50%</div>
           <div>🔥 <span class="text-foreground font-medium">极端放量</span>　今日累计 > 昨日 200%</div>
         </div>
-        <div class="font-medium mt-3 mb-2">量能强度判定（水平看累计比率，强度看近5分钟斜率比，加速度看与上一窗口对比）</div>
+        <div class="font-medium mt-3 mb-2">量能强度判定（1分钟斜率=最近1分钟成交额，5分钟斜率=近5分钟平均每分钟成交额，陡峭度=1分钟÷5分钟，只比今日自身节奏）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
-          <div>📏 <span class="text-foreground font-medium">斜率比</span>　近5分钟今日每分钟增量 ÷ 昨日同期每分钟增量</div>
-          <div>📈 <span class="text-foreground font-medium">放量加速</span>　累计正常/放量 + 斜率比 ≥1.1 且较上一窗口提升 ≥30%</div>
-          <div>📈 <span class="text-foreground font-medium">温和放量</span>　累计正常 + 斜率比 1.1–1.5</div>
-          <div>🚀 <span class="text-foreground font-medium">放量</span>　累计正常 + 斜率比 ≥1.5</div>
-          <div>➡️ <span class="text-foreground font-medium">量能平稳</span>　累计正常 + 斜率比 0.9–1.1</div>
-          <div>📉 <span class="text-foreground font-medium">温和缩量</span>　累计正常 + 斜率比 0.6–0.9</div>
-          <div>⚠️ <span class="text-foreground font-medium">缩量加剧</span>　累计正常/缩量 + 斜率比 <0.6 且较上一窗口下降 ≥23%</div>
-          <div>📊 <span class="text-foreground font-medium">放量走平</span>　累计放量 + 斜率比 0.9–1.1</div>
-          <div>📉 <span class="text-foreground font-medium">放量衰减</span>　累计放量 + 斜率比 0.6–0.9</div>
-          <div>🔄 <span class="text-foreground font-medium">放量转缩</span>　累计放量 + 斜率比 <0.6</div>
-          <div>📈 <span class="text-foreground font-medium">缩量收窄</span>　累计缩量 + 斜率比 ≥1.1</div>
+          <div>📏 <span class="text-foreground font-medium">陡峭度</span>　1.25× 以上走陡，0.75× 以下走缓，介于两者为常态</div>
+          <div>🚀 <span class="text-foreground font-medium">明显走陡</span>　陡峭度 ≥1.4×（当前1分钟节奏明显快于近5分钟）</div>
+          <div>📈 <span class="text-foreground font-medium">放量加速</span>　累计放量/正常 + 陡峭度 ≥1.25×</div>
+          <div>📉 <span class="text-foreground font-medium">放量减弱</span>　累计放量 + 陡峭度 ≤0.75×</div>
+          <div>📈 <span class="text-foreground font-medium">缩量收窄</span>　累计缩量 + 陡峭度 ≥1.25×</div>
+          <div>⚠️ <span class="text-foreground font-medium">缩量加剧</span>　累计缩量/正常 + 陡峭度 ≤0.75×</div>
+          <div>📈 <span class="text-foreground font-medium">温和放量</span>　累计正常 + 陡峭度 1.25–1.4×</div>
+          <div>📉 <span class="text-foreground font-medium">温和缩量</span>　累计正常 + 陡峭度 0.75–1.0×</div>
+          <div>➡️ <span class="text-foreground font-medium">量能平稳</span>　累计正常 + 陡峭度 1.0–1.25×</div>
         </div>
         <div class="font-medium mt-3 mb-2">极端比率告警（基于累计比率）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
@@ -60,8 +58,8 @@
         </div>
         <div class="font-medium mt-3 mb-2">上证指数加权/未加权线信号</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
-          <div>🟢 <span class="text-foreground font-medium">加权线上穿</span>　加权线（蓝）上穿未加权线（黄），权重股领涨</div>
-          <div>🔴 <span class="text-foreground font-medium">加权线下穿</span>　加权线（蓝）下穿未加权线（黄），权重股领跌</div>
+          <div>🟢 <span class="text-foreground font-medium">加权线上穿</span>　加权线（蓝）上穿未加权线（紫），权重股领涨</div>
+          <div>🔴 <span class="text-foreground font-medium">加权线下穿</span>　加权线（蓝）下穿未加权线（紫），权重股领跌</div>
         </div>
         <div class="font-medium mt-3 mb-1 text-muted-foreground">参考标准：正常 80%-150%，温和放量 150%-250%，显著放量 >250%，显著缩量 50%-80%，极端缩量 <50%</div>
       </div>
@@ -117,8 +115,9 @@
               <TableHead label="今日成交量" class="w-[120px]" />
               <TableHead label="昨日成交量" class="w-[120px]" />
               <TableHead label="同比" class="w-[100px]" />
-              <TableHead label="斜率" class="w-[110px]" />
-              <TableHead label="斜率比" class="w-[100px]" />
+              <TableHead label="1分钟" class="w-[110px]" />
+              <TableHead label="5分钟" class="w-[110px]" />
+              <TableHead label="陡峭度" class="w-[90px]" />
               <TableHead label="趋势" class="w-[80px]" />
             </TableRow>
           </TableHeader>
@@ -146,23 +145,22 @@
                 </span>
               </TableCell>
               <TableCell>
-                <span v-if="row.slope == null" class="font-mono text-muted-foreground">-</span>
-                <span
-                  v-else
-                  class="font-mono text-sm"
-                  :title="`今日 ${formatSlope(row.slope)} · 昨日 ${formatSlope(row.slopeYest)}`"
-                >
-                  {{ formatSlope(row.slope) }}
-                </span>
+                <span v-if="row.slope1 == null" class="font-mono text-muted-foreground">-</span>
+                <span v-else class="font-mono text-sm">{{ formatSlope(row.slope1) }}</span>
               </TableCell>
               <TableCell>
-                <span v-if="row.slopeRatio == null" class="font-mono text-muted-foreground">-</span>
+                <span v-if="row.slope5 == null" class="font-mono text-muted-foreground">-</span>
+                <span v-else class="font-mono text-sm">{{ formatSlope(row.slope5) }}</span>
+              </TableCell>
+              <TableCell>
+                <span v-if="row.steep == null" class="font-mono text-muted-foreground">-</span>
                 <span
                   v-else
                   class="font-mono font-semibold"
-                  :class="row.slopeRatio >= 1 ? 'text-red-500' : 'text-green-500'"
+                  :class="row.steep >= 1.25 ? 'text-red-500' : (row.steep <= 0.75 ? 'text-green-500' : 'text-muted-foreground')"
+                  :title="`当前1分钟斜率 ÷ 近5分钟平均斜率`"
                 >
-                  {{ (row.slopeRatio * 100).toFixed(0) }}%
+                  {{ row.steep.toFixed(2) }}×
                 </span>
               </TableCell>
               <TableCell>
@@ -381,8 +379,8 @@ const diffChartOption = computed(() => {
         symbol: 'none',
         showSymbol: false,
         connectNulls: true,
-        lineStyle: { width: 1.5, color: '#faad14' },
-        itemStyle: { color: '#faad14' },
+        lineStyle: { width: 1.5, color: '#722ed1' },
+        itemStyle: { color: '#722ed1' },
         emphasis: { focus: 'series' },
         animationDuration: 300,
         animationEasing: 'linear'
