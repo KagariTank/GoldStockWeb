@@ -219,6 +219,9 @@ function enrichTrends(data) {
     cur.slope1 = null
     cur.slope5 = null
     cur.steep = null
+    cur.slopeBase = null
+    cur.slope1N = null
+    cur.slope5N = null
 
     // 1分钟斜率：只接受相邻交易分钟，缺口/午休（13:01 对 11:30 视为相邻）不硬凑
     if (vi >= 1) {
@@ -238,6 +241,18 @@ function enrichTrends(data) {
 
     if (cur.slope1 != null && cur.slope5 != null && cur.slope5 > 0) {
       cur.steep = cur.slope1 / cur.slope5
+    }
+
+    // 今日均速基准：开盘至今累计成交额 ÷ 已交易分钟数（跳过午休），
+    // 斜率换成相对倍数展示（1× = 与今日平均节奏相同），绝对值放 tooltip
+    const mi = tradingMinuteIndex(cur.time)
+    if (mi != null && mi >= 0) {
+      const base = cur.todayVol / (mi + 1)
+      if (base > 0) {
+        cur.slopeBase = base
+        if (cur.slope1 != null) cur.slope1N = cur.slope1 / base
+        if (cur.slope5 != null) cur.slope5N = cur.slope5 / base
+      }
     }
   }
 
@@ -393,8 +408,6 @@ function analyzeTrend() {
   // ========== 强度：1分钟/5分钟斜率（当下陡不陡，只看今日自身节奏）==========
   const slope1 = lastPoint.slope1
   const slope5 = lastPoint.slope5
-  const slope1Yi = slope1 != null ? slope1 / 1e8 : null
-  const slope5Yi = slope5 != null ? slope5 / 1e8 : null
   const steep = slope1 != null && slope5 > 0 ? slope1 / slope5 : null
 
   if (!isFinite(cumRatio) || isNaN(cumRatio)) {
@@ -406,9 +419,9 @@ function analyzeTrend() {
   // ========== 综合判断逻辑 ==========
   // 水平（累计比率）决定大方向，陡峭度（1分钟斜率/5分钟斜率）决定当下节奏
   const levelText = `今日为昨日 ${(cumRatio * 100).toFixed(0)}%`
-  const strengthText = slope5Yi == null
+  const strengthText = lastPoint.slope5N == null
     ? '斜率数据不足'
-    : `1分钟 ${slope1Yi == null ? '-' : slope1Yi.toFixed(1)} 亿/分，5分钟 ${slope5Yi.toFixed(1)} 亿/分`
+    : `1分钟 ${lastPoint.slope1N == null ? '-' : lastPoint.slope1N.toFixed(2) + '×'}，5分钟 ${lastPoint.slope5N.toFixed(2) + '×'}（今日均速）`
   const steepStrong = steep != null && steep >= STEEP_STRONG
   const steepUp = steep != null && steep >= STEEP_UP
   const steepDown = steep != null && steep <= STEEP_DOWN

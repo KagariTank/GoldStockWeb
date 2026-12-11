@@ -27,11 +27,11 @@
       </span>
     </div>
 
-    <!-- 双栏布局 -->
+    <!-- 纵向布局：量能在上、板块资金在下，各占满整行宽度，避免双栏挤压图表 -->
     <div class="flex-1 overflow-auto">
-      <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 h-full">
+      <div class="flex flex-col gap-4">
 
-        <!-- ========== 左栏：量能概览 ========== -->
+        <!-- ========== 上：量能概览 ========== -->
         <div class="flex flex-col gap-3 min-w-0">
           <!-- 指标卡片 -->
           <div v-if="volHeader" class="grid grid-cols-2 md:grid-cols-4 gap-2 flex-shrink-0">
@@ -68,21 +68,21 @@
           </div>
 
           <!-- 成交额变动图 -->
-          <div v-if="volMinuteData.length > 0" class="border rounded-lg p-2 flex-1 min-h-0 flex flex-col">
+          <div v-if="volMinuteData.length > 0" class="border rounded-lg p-2 flex flex-col">
             <div class="px-1 mb-1 flex items-center justify-between flex-shrink-0">
               <span class="text-sm font-medium">成交额变动 & 上证分时</span>
               <span class="text-xs text-muted-foreground">加权/未加权线</span>
             </div>
-            <div ref="diffChartRef" class="w-full flex-1 min-h-0" style="min-height: 200px"></div>
+            <div ref="diffChartRef" class="w-full" style="height: 320px"></div>
           </div>
         </div>
 
-        <!-- ========== 右栏：板块资金流向概览 ========== -->
+        <!-- ========== 下：板块资金流向概览 ========== -->
         <div class="flex flex-col gap-3 min-w-0">
           <!-- 板块蜡烛图：行业 + 概念 双图（上下排列），各自带汇总 -->
-          <div class="flex flex-col gap-3 flex-1 min-h-0">
+          <div class="flex flex-col gap-3">
             <!-- 行业 -->
-            <div class="border rounded-lg p-2 flex flex-col flex-1 min-h-0">
+            <div class="border rounded-lg p-2 flex flex-col">
               <div class="px-1 mb-1 flex items-center justify-between flex-shrink-0">
                 <span class="text-sm font-medium">行业板块日内K线 — 流入前5 & 流出前5</span>
                 <span v-if="fundIndustrySummary.count > 0" class="text-xs text-muted-foreground flex gap-2">
@@ -95,11 +95,11 @@
               <div v-if="fundSectorCandleIndustry.length === 0 && !fundLoading" class="flex items-center justify-center text-muted-foreground text-sm" style="min-height: 180px">
                 等待行业数据...
               </div>
-              <div v-else ref="candleIndustryChartRef" class="w-full flex-1 min-h-0" style="min-height: 180px"></div>
+              <div v-else ref="candleIndustryChartRef" class="w-full" style="height: 280px"></div>
             </div>
 
             <!-- 概念 -->
-            <div class="border rounded-lg p-2 flex flex-col flex-1 min-h-0">
+            <div class="border rounded-lg p-2 flex flex-col">
               <div class="px-1 mb-1 flex items-center justify-between flex-shrink-0">
                 <span class="text-sm font-medium">概念板块日内K线 — 流入前5 & 流出前5</span>
                 <span v-if="fundConceptSummary.count > 0" class="text-xs text-muted-foreground flex gap-2">
@@ -112,7 +112,7 @@
               <div v-if="fundSectorCandleConcept.length === 0 && !fundLoading" class="flex items-center justify-center text-muted-foreground text-sm" style="min-height: 180px">
                 等待概念数据...
               </div>
-              <div v-else ref="candleConceptChartRef" class="w-full flex-1 min-h-0" style="min-height: 180px"></div>
+              <div v-else ref="candleConceptChartRef" class="w-full" style="height: 280px"></div>
             </div>
           </div>
         </div>

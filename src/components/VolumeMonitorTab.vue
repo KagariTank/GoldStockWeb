@@ -37,8 +37,9 @@
           <div>⚠️ <span class="text-foreground font-medium">极端缩量</span>　今日累计 < 昨日 50%</div>
           <div>🔥 <span class="text-foreground font-medium">极端放量</span>　今日累计 > 昨日 200%</div>
         </div>
-        <div class="font-medium mt-3 mb-2">量能强度判定（1分钟斜率=最近1分钟成交额，5分钟斜率=近5分钟平均每分钟成交额，陡峭度=1分钟÷5分钟，只比今日自身节奏）</div>
+        <div class="font-medium mt-3 mb-2">量能强度判定（1分钟/5分钟 = 当前节奏相对今日均速的倍数，陡峭度 = 1分钟÷5分钟，只比今日自身）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
+          <div>📏 <span class="text-foreground font-medium">斜率倍数</span>　1× = 与今日开盘至今平均节奏相同，>1 更快，<1 更慢</div>
           <div>📏 <span class="text-foreground font-medium">陡峭度</span>　1.25× 以上走陡，0.75× 以下走缓，介于两者为常态</div>
           <div>🚀 <span class="text-foreground font-medium">明显走陡</span>　陡峭度 ≥1.4×（当前1分钟节奏明显快于近5分钟）</div>
           <div>📈 <span class="text-foreground font-medium">放量加速</span>　累计放量/正常 + 陡峭度 ≥1.25×</div>
@@ -115,8 +116,8 @@
               <TableHead label="今日成交量" class="w-[120px]" />
               <TableHead label="昨日成交量" class="w-[120px]" />
               <TableHead label="同比" class="w-[100px]" />
-              <TableHead label="1分钟" class="w-[110px]" />
-              <TableHead label="5分钟" class="w-[110px]" />
+              <TableHead label="1分钟" class="w-[90px]" />
+              <TableHead label="5分钟" class="w-[90px]" />
               <TableHead label="陡峭度" class="w-[90px]" />
               <TableHead label="趋势" class="w-[80px]" />
             </TableRow>
@@ -145,12 +146,25 @@
                 </span>
               </TableCell>
               <TableCell>
-                <span v-if="row.slope1 == null" class="font-mono text-muted-foreground">-</span>
-                <span v-else class="font-mono text-sm">{{ formatSlope(row.slope1) }}</span>
+                <span v-if="row.slope1N == null" class="font-mono text-muted-foreground">-</span>
+                <span
+                  v-else
+                  class="font-mono text-sm"
+                  :title="`实际 ${formatSlope(row.slope1)}（基准=今日均速 ${formatSlope(row.slopeBase)}）`"
+                >
+                  {{ row.slope1N.toFixed(2) }}×
+                </span>
               </TableCell>
               <TableCell>
-                <span v-if="row.slope5 == null" class="font-mono text-muted-foreground">-</span>
-                <span v-else class="font-mono text-sm">{{ formatSlope(row.slope5) }}</span>
+                <span v-if="row.slope5N == null" class="font-mono text-muted-foreground">-</span>
+                <span
+                  v-else
+                  class="font-mono font-semibold"
+                  :class="row.slope5N >= 1 ? 'text-red-500' : (row.slope5N < 0.7 ? 'text-green-500' : 'text-muted-foreground')"
+                  :title="`实际 ${formatSlope(row.slope5)}（基准=今日均速 ${formatSlope(row.slopeBase)}）`"
+                >
+                  {{ row.slope5N.toFixed(2) }}×
+                </span>
               </TableCell>
               <TableCell>
                 <span v-if="row.steep == null" class="font-mono text-muted-foreground">-</span>
