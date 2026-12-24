@@ -7,7 +7,7 @@
         :variant="autoRefresh ? 'success' : 'outline'"
         @click="toggleAutoRefresh"
       >
-        {{ autoRefresh ? `整分钟刷新 ${countdown}s` : '整分钟自动刷新' }}
+        {{ autoRefresh ? (sessionActive ? `整分钟刷新 ${countdown}s` : '已收盘·暂停刷新') : '整分钟自动刷新' }}
       </Button>
       <Button
         :variant="alertEnabled ? 'default' : 'outline'"
@@ -18,6 +18,9 @@
       </Button>
       <Button variant="ghost" size="sm" @click="showRules = !showRules">
         📋 规则
+      </Button>
+      <Button v-if="events.length > 0" variant="ghost" size="sm" @click="clearEvents">
+        🗑 清异动
       </Button>
 
       <div class="flex-1" />
@@ -30,7 +33,7 @@
     <div class="flex-1 overflow-auto">
         <!-- 告警规则面板 -->
       <div v-if="showRules" class="border rounded-lg mb-4 p-4 bg-muted/30 text-sm space-y-2">
-        <div class="font-medium mb-2">量能监控告警规则（自动刷新时检测，同类告警 3 分钟内不重复）</div>
+        <div class="font-medium mb-2">量能监控告警规则（自动刷新时检测，常规同类告警 1 分钟内不重复）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
           <div>📉 <span class="text-foreground font-medium">缩量趋势</span>　今日累计为昨日 50%-70%</div>
           <div>📈 <span class="text-foreground font-medium">放量趋势</span>　今日累计为昨日 130%-200%</div>
@@ -57,6 +60,26 @@
           <div>⚠️ <span class="text-foreground font-medium">极端缩量</span>　累计比率 < 30% 昨日同期</div>
           <div>📊 <span class="text-foreground font-medium">显著缩量</span>　累计比率 < 50% 昨日同期</div>
         </div>
+        <div class="font-medium mt-3 mb-2">急放/急缩事件告警（对最近5个分钟的边际量比做线性回归；边际量比 = 近5分钟成交 ÷ 昨日同期，与图表柱形同口径）</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
+          <div>🚀 <span class="text-foreground font-medium">急放量</span>　回归斜率 ≥ +0.25/分 且 近5分钟成交 ≥ 昨日同期 150%</div>
+          <div>⚠️ <span class="text-foreground font-medium">急缩量</span>　回归斜率 ≤ -0.25/分 且 近5分钟成交 ≤ 昨日同期 65%</div>
+          <div>🧊 <span class="text-foreground font-medium">冷启动保护</span>　09:35 前不触发，15:00 收盘竞价点剔出判定</div>
+          <div>⏱ <span class="text-foreground font-medium">冷却</span>　同方向 5 分钟不重复；触发记录留存于「今日异动」</div>
+        </div>
+        <div class="font-medium mt-3 mb-2">实盘图事件打标（基于累计差额 D = 今日累计 − 昨日累计，与成交额变动柱形同口径）</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
+          <div>🚀 <span class="text-foreground font-medium">急放/急缩</span>　同上，柱顶圆点标记</div>
+          <div>📈 <span class="text-foreground font-medium">缩转放</span>　近5分钟成交上穿昨日同期 110% 并保持 3 分钟</div>
+          <div>📉 <span class="text-foreground font-medium">放转缩</span>　近5分钟成交跌破昨日同期 90% 并保持 3 分钟</div>
+          <div>🟠 <span class="text-foreground font-medium">放量滞涨</span>　累计领先仍在当日峰值 8 成以上（峰值≥昨日同期3%），但近5分钟领先幅度停增 3 分钟</div>
+          <div>🔄 <span class="text-foreground font-medium">缩量回暖</span>　累计落后仍在当日谷值附近（谷度≥昨日同期3%），且近5分钟落后幅度持续收窄 5 分钟（走平不算）</div>
+        </div>
+        <div class="font-medium mt-3 mb-2">全天预测口径</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
+          <div>🔌 <span class="text-foreground font-medium">接口预测</span>　同花顺 predict 字段直给，口径黑盒</div>
+          <div>🧮 <span class="text-foreground font-medium">自算预测</span>　昨日分时占比 + 贝叶斯收缩（λ=0.12），午后节奏突变会偏差，仅作对照</div>
+        </div>
         <div class="font-medium mt-3 mb-2">上证指数加权/未加权线信号</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
           <div>🟢 <span class="text-foreground font-medium">加权线上穿</span>　加权线（蓝）上穿未加权线（紫），权重股领涨</div>
@@ -70,6 +93,7 @@
         <div class="border rounded-lg p-3">
           <div class="text-xs text-muted-foreground mb-1">当日成交额</div>
           <div class="text-lg font-bold">{{ formatVolume(todayTotal) }}</div>
+          <div class="text-[10px] text-muted-foreground mt-0.5">口径：{{ turnoverScope }}</div>
         </div>
         <div class="border rounded-lg p-3">
           <div class="text-xs text-muted-foreground mb-1">昨日成交额</div>
@@ -84,6 +108,9 @@
         <div class="border rounded-lg p-3">
           <div class="text-xs text-muted-foreground mb-1">预测全天成交额</div>
           <div class="text-lg font-bold text-blue-500">{{ formatVolume(predictTotal) }}</div>
+          <div class="text-[10px] text-muted-foreground mt-0.5" :title="selfPredictDays > 0 ? `自算口径：近${selfPredictDays}日平均分时占比 + 贝叶斯收缩` : '自算口径：昨日分时占比 + 贝叶斯收缩'">
+            自算 {{ formatVolume(selfPredictTotal) }}{{ selfPredictDays > 0 ? `（近${selfPredictDays}日均占比）` : '' }}
+          </div>
         </div>
       </div>
 
@@ -105,6 +132,20 @@
           <span class="text-sm font-medium">成交额变动 & 上证指数分时</span>
         </div>
         <div ref="diffChartRef" class="w-full" style="height: 300px"></div>
+      </div>
+
+      <!-- 今日异动事件流 -->
+      <div v-if="reversedEvents.length > 0" class="border rounded-lg mb-4 p-3">
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-sm font-medium">今日异动（{{ reversedEvents.length }}）</span>
+        </div>
+        <div class="space-y-1 max-h-[200px] overflow-auto">
+          <div v-for="ev in reversedEvents" :key="ev.ts" class="flex items-start gap-2 text-sm">
+            <span class="font-mono text-xs text-muted-foreground flex-shrink-0" style="min-width: 56px">{{ ev.time }}</span>
+            <span class="flex-shrink-0">{{ ev.title }}</span>
+            <span class="text-xs text-muted-foreground truncate">{{ ev.body }}</span>
+          </div>
+        </div>
       </div>
 
       <!-- 分钟级数据表格 -->
@@ -213,6 +254,14 @@ const {
   todayTotal,
   yesterdayTotal,
   predictTotal,
+  selfPredictTotal,
+  selfPredictDays,
+  turnoverScope,
+  sessionActive,
+  chartEvents,
+  eventMeta,
+  events,
+  clearEvents,
   vsYesterdaySamePeriod,
   fetchData,
   toggleAutoRefresh,
@@ -221,6 +270,9 @@ const {
 } = useVolumeMonitor()
 
 const showRules = ref(false)
+
+// 异动事件倒序（最新在上）
+const reversedEvents = computed(() => [...events.value].reverse())
 
 // 表格倒序（最新在上），只显示有实际数据的已发生记录
 const reversedMinuteData = computed(() => 
@@ -247,6 +299,30 @@ const diffChartOption = computed(() => {
   const idxData = indexData.value
   const idxClose = idxData.map(d => d.close)
   const idxAverage = idxData.map(d => d.average)
+
+  // 事件标注：急放/急缩打柱顶圆点，缩转放/放转缩/滞涨/回暖打竖直虚线
+  const eventByTime = new Map(chartEvents.value.map(e => [e.time, e]))
+  const eventMarks = []
+  const eventLines = []
+  data.forEach((d, i) => {
+    const ev = eventByTime.get(d.time)
+    if (!ev || d.turnoverChange == null) return
+    const meta = eventMeta(ev.type)
+    if (ev.type === 'surge_expand' || ev.type === 'surge_shrink') {
+      eventMarks.push({
+        coord: [d.time, diffs[i]],
+        value: meta.text,
+        itemStyle: { color: meta.color },
+        label: { show: true, position: 'top', fontSize: 10, color: meta.color, formatter: () => meta.text }
+      })
+    } else {
+      eventLines.push({
+        xAxis: d.time,
+        lineStyle: { color: meta.color, type: 'dashed', width: 1, opacity: 0.9 },
+        label: { show: true, position: 'end', distance: 2, fontSize: 10, color: meta.color, formatter: () => meta.text }
+      })
+    }
+  })
 
   // 动态计算上证指数Y轴区间
   const idxValues = idxData
@@ -358,12 +434,14 @@ const diffChartOption = computed(() => {
           }
         })),
         barWidth: '50%',
+        markPoint: { symbol: 'circle', symbolSize: 7, animation: false, data: eventMarks },
         markLine: {
           silent: true,
           symbol: 'none',
-          lineStyle: { color: '#ccc', type: 'solid', width: 1 },
-          data: [{ yAxis: 0 }],
-          label: { show: false }
+          data: [
+            { yAxis: 0, lineStyle: { color: '#ccc', type: 'solid', width: 1 }, label: { show: false } },
+            ...eventLines
+          ]
         },
         animationDuration: 200,
         animationEasing: 'linear',

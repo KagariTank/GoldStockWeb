@@ -18,6 +18,13 @@
           {{ autoRefresh ? `自动刷新 ${autoCountdown}s` : '30s自动刷新' }}
         </Button>
         <Button variant="outline" @click="clearAll">清空</Button>
+        <Button
+          :variant="showAnomaly ? 'default' : 'outline'"
+          size="sm"
+          @click="showAnomaly = !showAnomaly"
+        >
+          ⚡ 量能异动
+        </Button>
       </div>
     </div>
 
@@ -322,6 +329,9 @@
       </Table>
     </div>
 
+    <!-- 量能异动面板（自选股联动，逐票分钟级异动检测） -->
+    <StockAnomalyPanel v-show="showAnomaly" />
+
     <!-- Config Dialog -->
     <Dialog v-model="cfgVisible" title="参数设置" width="520px">
       <div v-if="cfgRow" class="space-y-4">
@@ -383,10 +393,15 @@ import Textarea from '@/components/ui/Textarea.vue'
 import Dialog from '@/components/ui/Dialog.vue'
 import NumberInput from '@/components/ui/NumberInput.vue'
 import DatePicker from '@/components/ui/DatePicker.vue'
+import StockAnomalyPanel from '@/components/StockAnomalyPanel.vue'
 import FormItem from '@/components/ui/FormItem.vue'
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell, TableExpandRow } from '@/components/ui/Table'
 import { useMonitorData } from '@/composables/useMonitorData.js'
 import { getMarket, getMarketLabel, getChgClass, formatChg, getPnlClass, formatMoney } from '@/js/utils.js'
+import { ref } from 'vue'
+
+// 量能异动面板开关
+const showAnomaly = ref(true)
 
 // Use monitor data composable
 const {

@@ -38,6 +38,7 @@
             <div class="border rounded-lg p-2.5">
               <div class="text-xs text-muted-foreground mb-0.5">当日成交额</div>
               <div class="text-base font-bold">{{ volFormatVolume(volTodayTotal) }}</div>
+              <div class="text-[10px] text-muted-foreground mt-0.5">口径：{{ volTurnoverScope }}</div>
             </div>
             <div class="border rounded-lg p-2.5">
               <div class="text-xs text-muted-foreground mb-0.5">昨日成交额</div>
@@ -52,6 +53,9 @@
             <div class="border rounded-lg p-2.5">
               <div class="text-xs text-muted-foreground mb-0.5">预测全天</div>
               <div class="text-base font-bold text-blue-500">{{ volFormatVolume(volPredictTotal) }}</div>
+              <div class="text-[10px] text-muted-foreground mt-0.5" title="自算口径：昨日分时占比 + 贝叶斯收缩">
+                自算 {{ volFormatVolume(volSelfPredictTotal) }}
+              </div>
             </div>
           </div>
 
@@ -146,7 +150,11 @@ const {
   todayTotal: volTodayTotal,
   yesterdayTotal: volYesterdayTotal,
   predictTotal: volPredictTotal,
+  selfPredictTotal: volSelfPredictTotal,
+  turnoverScope: volTurnoverScope,
   vsYesterdaySamePeriod: volVsYesterday,
+  chartEvents: volChartEvents,
+  eventMeta: volEventMeta,
   fetchData: volFetchData,
   toggleAutoRefresh: volToggleAutoRefresh,
   formatVolume: volFormatVolume
@@ -236,6 +244,30 @@ const diffChartOption = computed(() => {
   const idxData = volIndexData.value
   const idxClose = idxData.map(d => d.close)
   const idxAverage = idxData.map(d => d.average)
+
+  // 事件标注：急放/急缩打柱顶圆点，缩转放/放转缩/滞涨/回暖打竖直虚线（与量能监控页同款）
+  const eventByTime = new Map(volChartEvents.value.map(e => [e.time, e]))
+  const eventMarks = []
+  const eventLines = []
+  data.forEach((d, i) => {
+    const ev = eventByTime.get(d.time)
+    if (!ev || d.turnoverChange == null) return
+    const meta = volEventMeta(ev.type)
+    if (ev.type === 'surge_expand' || ev.type === 'surge_shrink') {
+      eventMarks.push({
+        coord: [d.time, diffs[i]],
+        value: meta.text,
+        itemStyle: { color: meta.color },
+        label: { show: true, position: 'top', fontSize: 10, color: meta.color, formatter: () => meta.text }
+      })
+    } else {
+      eventLines.push({
+        xAxis: d.time,
+        lineStyle: { color: meta.color, type: 'dashed', width: 1, opacity: 0.9 },
+        label: { show: true, position: 'end', distance: 2, fontSize: 10, color: meta.color, formatter: () => meta.text }
+      })
+    }
+  })
 
   const idxValues = idxData
     .filter(d => d.close != null && d.average != null)
@@ -337,12 +369,14 @@ const diffChartOption = computed(() => {
           }
         })),
         barWidth: '50%',
+        markPoint: { symbol: 'circle', symbolSize: 7, animation: false, data: eventMarks },
         markLine: {
           silent: true,
           symbol: 'none',
-          lineStyle: { color: '#ccc', type: 'solid', width: 1 },
-          data: [{ yAxis: 0 }],
-          label: { show: false }
+          data: [
+            { yAxis: 0, lineStyle: { color: '#ccc', type: 'solid', width: 1 }, label: { show: false } },
+            ...eventLines
+          ]
         }
       },
       {

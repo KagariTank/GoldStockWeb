@@ -3,6 +3,13 @@ import { fireNotify, initAudio } from '@/js/notify.js'
 import { createAutoRefreshTimer } from './useTimerManager.js'
 import { selectedVoice } from './useVoice.js'
 import { isFileProtocol } from './useEnv.js'
+import { events, pushEvent as _pushEvent, clearEvents } from '@/js/alertEvents.js'
+import {
+  saveDailyVolume,
+  listDailyVolumes,
+  buildAvgWeights,
+  todayDateKey
+} from '@/js/volumeHistory.js'
 // ===== 单例状态 =====
 const loading = ref(false)
 const lastUpdate = ref('')
@@ -21,6 +28,12 @@ const indexData = ref([])      // [{ time, close, average }]
 const trendStatus = ref('')    // 'shrinking' | 'expanding' | 'stable' | ''
 const trendLabel = ref('')
 
+// 盘中状态：是否处于可拉数据的时段（供 UI 显示）
+const sessionActive = ref(true)
+
+// 多日平均分时占比（从 IndexedDB 历史构建，供自算预测升级使用）
+const historyWeights = ref({ weights: new Map(), days: 0 })
+
 // 告警历史（防重复）
 const alertEnabled = ref(true)
 const _alertCooldown = {}       // { type: timestamp }
@@ -34,18 +47,42 @@ let _prevDiffDirection = ''     // 上一次的差额变化方向: 'increasing' 
 let _prevCloseVsAvg = ''       // 上一次收盘价与均价关系: 'above' | 'below' | ''
 let _lastCrossTime = 0         // 上次交叉检测时间戳
 
+// ===== 交易时段门控 =====
+// 非交易时段不空刷接口；收盘后延长到 15:02 以抓取收盘竞价终态
+// 返回 'pre'(集合竞价) | 'trading' | 'lunch' | 'closed'
+// 交易阶段识别（个股异动监控共用）：
+// 返回 'pre'(集合竞价) | 'trading' | 'lunch' | 'closed'
+export function getMarketPhase(now = new Date()) {
+  const day = now.getDay()
+  if (day === 0 || day === 6) return 'closed'
+  const m = now.getHours() * 60 + now.getMinutes()
+  if (m >= 9 * 60 + 25 && m < 9 * 60 + 30) return 'pre'
+  if (m >= 9 * 60 + 30 && m <= 11 * 60 + 30) return 'trading'
+  if (m > 11 * 60 + 30 && m < 13 * 60) return 'lunch'
+  if (m >= 13 * 60 && m <= 15 * 60 + 2) return 'trading'
+  return 'closed'
+}
+
+function isSessionFetchable() {
+  const phase = getMarketPhase()
+  const ok = phase === 'trading' || phase === 'pre'
+  sessionActive.value = ok
+  return ok
+}
+
 // 自动刷新 - 使用统一定时器管理
 // 整分钟对齐刷新：刷新时刻固定在每个整分钟边界 + 3 秒，
 // 避免抓到未收满的当前分钟点，保证每次刷新的量能数据完整可用
 const _volumeTimer = createAutoRefreshTimer('volume', {
   onRefresh: () => {
-    if (!loading.value) fetchData()
+    // 非交易时段（收盘后/午休/周末）不空刷接口，已有数据保留展示
+    if (isSessionFetchable() && !loading.value) fetchData()
   },
   refreshInterval: 60,
   initialCountdown: 60,
   alignToMinute: true,
   alignOffsetSeconds: 3,
-  shouldRefresh: () => !loading.value,
+  shouldRefresh: () => isSessionFetchable() && !loading.value,
   onStart: () => {
     initAudio()
     _prevTrend = ''
@@ -147,9 +184,18 @@ const STEEP_WEAK = 0.6      // 明显走缓
 const LEVEL_EXPAND = 1.3
 const LEVEL_SHRINK = 0.7
 
+// 急放/急缩告警参数：对最近 N 个 1 分钟斜率倍数做 OLS 线性回归
+const SURGE_WINDOW = 5             // 边际量比窗口 & 回归窗口（分钟）
+const SURGE_SLOPE_THRESH = 0.25    // M5 回归斜率阈值（每分钟）
+const SURGE_LEVEL_EXPAND = 1.5     // 急放：近5分钟成交需 ≥ 昨日同期 150%
+const SURGE_LEVEL_SHRINK = 0.65    // 急缩：近5分钟成交需 ≤ 昨日同期 65%
+const SURGE_COOLDOWN_MS = 5 * 60 * 1000  // 同方向 5 分钟冷却
+const SURGE_COLDSTART_MIN = 5      // 开盘前 5 个交易分钟不触发（集合竞价落地会造成假尖峰）
+const SURGE_DEDUP_MIN = 5          // 打标去重：同向事件 5 分钟内只留首个标记
+
 // 交易分钟序号：9:30=0 ... 11:30=120，13:01=121 ... 15:00=240
 // 计算斜率时用它做分母，午休不会被算成交易时间
-function tradingMinuteIndex(timeStr) {
+export function tradingMinuteIndex(timeStr) {
   if (!timeStr) return null
   const [hh, mm] = timeStr.split(':').map(Number)
   const m = hh * 60 + mm
@@ -169,6 +215,7 @@ function tradingMinuteSpan(fromTime, toTime) {
 // ratio: 累计比率（今日/昨日）—— 量能水平
 // slope1: 最近1分钟斜率（元/分钟）
 // slope5: 近5分钟平均斜率（元/分钟）
+// 计算单行趋势标签（个股异动监控也复用）
 function computeTrendLabel(ratio, slope1, slope5) {
   if (ratio == null) return { label: '-', cls: 'text-muted-foreground' }
 
@@ -207,8 +254,11 @@ function computeTrendLabel(ratio, slope1, slope5) {
   return { label: '平稳', cls: 'text-muted-foreground' }
 }
 
+export { computeTrendLabel }
+
 // 为分钟数据数组中每个有效点计算 1 分钟斜率、5 分钟斜率、陡峭度和趋势标签
-function enrichTrends(data) {
+// （个股异动监控也复用：传入相同形状的序列即可）
+export function enrichTrends(data) {
   const validIdxs = []
   for (let i = 0; i < data.length; i++) {
     if (data[i].hasData && data[i].ratio != null) validIdxs.push(i)
@@ -229,6 +279,14 @@ function enrichTrends(data) {
       const span = tradingMinuteSpan(prev.time, cur.time)
       const inc = cur.todayVol - prev.todayVol
       if (span === 1 && inc >= 0) cur.slope1 = inc   // 元/分钟
+    }
+
+    // 15:00 收盘点含收盘集合竞价落地量（数百亿集中在最后一分钟），分钟间不可比，
+    // 剔出斜率体系，趋势退回按累计水平判断（今日收盘不再被误标"放量加速"）
+    if (cur.time === '15:00') {
+      cur.slope1 = null
+      cur.slope1N = null
+      cur.steep = null
     }
 
     // 5分钟斜率：近 SLOPE_WINDOW 个完整点的平均每分钟增量
@@ -471,17 +529,33 @@ function analyzeTrend() {
 
 // ===== 告警 =====
 
+// 异动事件流已抽至共享模块（大盘量能与个股异动共用同一份当日留痕）
+// 记录最近一次告警的 key，供事件流分类（每处 _notify 紧跟在 _canAlert(key) 之后）
+let _lastAlertKey = ''
+
 function _canAlert(key) {
   const now = Date.now()
   const last = _alertCooldown[key]
   if (last && now - last < COOLDOWN_MS) return false
   _alertCooldown[key] = now
+  _lastAlertKey = key
+  return true
+}
+
+// 自定义冷却时长的告警闸门（急放/急缩等需要更长冷却）
+function _canAlertMs(key, cooldownMs) {
+  const now = Date.now()
+  const last = _alertCooldown[key]
+  if (last && now - last < cooldownMs) return false
+  _alertCooldown[key] = now
+  _lastAlertKey = key
   return true
 }
 
 function _notify(title, body, level) {
   initAudio()
   fireNotify(title, body, level, isFileProtocol.value, selectedVoice)
+  _pushEvent(_lastAlertKey || 'alert', title, body)
 }
 
 function checkTransitionAlert(from, to) {
@@ -696,6 +770,240 @@ function checkIndexCrossAlert() {
   }
 }
 
+// ===== 事件检测统一口径（与「成交额变动」图同语言）=====
+// D(t)  = 累计差额（今日累计 − 昨日累计，即 turnoverChange），正 = 领先昨日，就是图上柱线的积分
+// M5(t) = 近5交易分钟边际量比（今日增量 ÷ 昨日同期增量），>1 为放、<1 为缩；
+//         以昨日同期为基准，不随今日均速漂移，和柱形图的视觉语言一致（volpulse 的 M_W 思路）
+// 返回按时间升序的 [{ time, mi, D, yestVol, M5, dInc5 }]：
+//   dInc5 = D 相对 5 个交易分钟前的增量（>0 领先优势在扩大，<0 在收敛）
+function buildDetectSeries(data) {
+  const valid = []
+  for (const d of data) {
+    if (!d || !d.hasData) continue
+    const mi = tradingMinuteIndex(d.time)
+    if (mi == null) continue
+    valid.push(d)
+  }
+  const dOf = d => (d.turnoverChange != null ? d.turnoverChange
+    : d.todayVol != null && d.yestVol != null ? d.todayVol - d.yestVol : null)
+
+  const series = []
+  for (let vi = 0; vi < valid.length; vi++) {
+    const cur = valid[vi]
+
+    // 15:00 收盘点含收盘集合竞价（数百亿集中在最后一分钟），分钟间不可比，剔出边际量比体系
+    let M5 = null
+    if (cur.time !== '15:00' && vi >= SURGE_WINDOW) {
+      const base = valid[vi - SURGE_WINDOW]
+      if (tradingMinuteSpan(base.time, cur.time) === SURGE_WINDOW &&
+          base.todayVol != null && base.yestVol > 0) {
+        const todayInc = cur.todayVol - base.todayVol
+        const yestInc = cur.yestVol - base.yestVol
+        if (yestInc > 0 && todayInc >= 0) M5 = todayInc / yestInc
+      }
+    }
+
+    // 近5分钟累计差额增量：D 的边际方向（滞涨 = 领先增量停、回暖 = 落后幅度收窄）
+    let dInc5 = null
+    if (vi >= SURGE_WINDOW) {
+      const base = valid[vi - SURGE_WINDOW]
+      if (tradingMinuteSpan(base.time, cur.time) === SURGE_WINDOW) {
+        const D = dOf(cur)
+        const baseD = dOf(base)
+        if (D != null && baseD != null) dInc5 = D - baseD
+      }
+    }
+
+    series.push({ time: cur.time, mi: tradingMinuteIndex(cur.time), D: dOf(cur), yestVol: cur.yestVol, M5, dInc5 })
+  }
+  return series
+}
+
+// 急放/急缩核心检测（纯函数，实盘告警、实盘打标与个股异动共用）：
+// 对最近 SURGE_WINDOW 个完整分钟的边际量比 M5 做 OLS 线性回归，
+// 回归斜率显著为正/为负、且当前 M5 同步偏高/偏低时判定为事件
+// 返回 [{ time, type: 'surge_expand'|'surge_shrink', slope, level }]，按时间升序
+export function detectSurgeEvents(data) {
+  const series = buildDetectSeries(data)
+  const events = []
+  const lastByType = {}   // type -> mi，同向 SURGE_DEDUP_MIN 分钟内只留首个标记
+  for (let i = 0; i < series.length; i++) {
+    const cur = series[i]
+    // 冷启动保护：集合竞价成交量记在开盘头几分钟，会造成假尖峰
+    if (cur.M5 == null || cur.mi < SURGE_COLDSTART_MIN) continue
+
+    // 回归窗口：M5 必须连续且交易分钟相邻，断档/午休不硬凑
+    const pts = []
+    for (let j = i; j >= 0 && pts.length < SURGE_WINDOW; j--) {
+      const s = series[j]
+      if (s.M5 == null || cur.mi - s.mi !== pts.length) break
+      pts.push(s)
+    }
+    if (pts.length < SURGE_WINDOW) continue
+    pts.reverse()
+
+    // OLS 一元线性回归：y = M5（近5分钟成交相对昨日同期倍数），x = 0..N-1
+    const n = SURGE_WINDOW
+    const meanX = (n - 1) / 2
+    const meanY = pts.reduce((s, p) => s + p.M5, 0) / n
+    let sxy = 0
+    let sxx = 0
+    for (let k = 0; k < n; k++) {
+      sxy += (k - meanX) * (pts[k].M5 - meanY)
+      sxx += (k - meanX) * (k - meanX)
+    }
+    if (!(sxx > 0)) continue
+    const slope = sxy / sxx
+    if (!isFinite(slope) || isNaN(slope)) continue
+
+    const last = pts[n - 1]
+    let type = null
+    if (slope >= SURGE_SLOPE_THRESH && last.M5 >= SURGE_LEVEL_EXPAND) type = 'surge_expand'
+    else if (slope <= -SURGE_SLOPE_THRESH && last.M5 <= SURGE_LEVEL_SHRINK) type = 'surge_shrink'
+    if (!type) continue
+
+    const prevMi = lastByType[type]
+    if (prevMi != null && cur.mi - prevMi < SURGE_DEDUP_MIN) continue
+    lastByType[type] = cur.mi
+    events.push({ time: cur.time, type, slope, level: cur.M5 })
+  }
+  return events
+}
+
+// ===== 趋势转换与钝化事件检测（纯函数，实盘打标与个股异动共用）=====
+// 全部基于 D（累计差额）与 M5（边际量比），与图表柱形同口径：
+//   shrink_to_expand 缩转放 / expand_to_shrink 放转缩：M5 跨过 1.1/0.9 阈值直接切换并保持
+//   stall_high 放量滞涨：累计领先仍在当日峰值 8 成以上（峰值显著），近5分钟领先增量却停增
+//   recover_low 缩量回暖：累计落后仍在当日谷值附近（谷值显著），近5分钟落后幅度已收窄
+const REGIME_HOLD_MIN = 3        // 滞涨/状态切换需连续保持的分钟数（防抖）
+const RECOVER_HOLD_MIN = 5       // 回暖需连续保持的分钟数（回测显示 3 分钟走平易出假信号）
+const REGIME_SAME_GAP_MIN = 10   // 同类事件最小间隔（分钟）
+const REGIME_SLOPE_EXPAND = 1.1  // M5 ≥ 此值视为"放"（近5分钟成交为昨日同期 110% 以上）
+const REGIME_SLOPE_SHRINK = 0.9  // M5 < 此值视为"缩"（不足昨日同期 90%）
+const STALL_PEAK_RATIO = 0.8     // 滞涨：D 仍不低于当日峰值 × 0.8
+const RECOVER_TROUGH_RATIO = 0.8 // 回暖：D 仍不高于当日谷值 × 0.8（谷值为负，即仍在谷值附近）
+const REGIME_SIGNIFICANT = 0.03  // 峰值/谷值需达昨日同期成交的 3% 才有判定意义（过滤噪声）
+
+export function detectRegimeEvents(data) {
+  const events = []
+  const series = buildDetectSeries(data)
+  if (series.length < REGIME_HOLD_MIN) return events
+
+  const lastByType = {}   // type -> mi，同类事件去重
+  const pushEvent = (s, type, level) => {
+    const prevMi = lastByType[type]
+    if (prevMi != null && s.mi - prevMi < REGIME_SAME_GAP_MIN) return
+    lastByType[type] = s.mi
+    events.push({ time: s.time, type, level })
+  }
+
+  // 1) 缩转放 / 放转缩：缩↔放直接切换（不经过平档），且新状态连续保持 REGIME_HOLD_MIN 分钟
+  const superOf = s => (s.M5 == null ? 'na' : s.M5 >= REGIME_SLOPE_EXPAND ? 'expand' : s.M5 < REGIME_SLOPE_SHRINK ? 'shrink' : 'stable')
+  for (let i = 1; i < series.length; i++) {
+    const prev = superOf(series[i - 1])
+    const cur = superOf(series[i])
+    if (prev === cur || (prev !== 'shrink' && prev !== 'expand') || (cur !== 'shrink' && cur !== 'expand')) continue
+
+    // 新状态需连续保持，否则视为抖动
+    let hold = true
+    for (let k = i; k < i + REGIME_HOLD_MIN; k++) {
+      if (k >= series.length || superOf(series[k]) !== cur) { hold = false; break }
+    }
+    if (!hold) continue
+    pushEvent(series[i], cur === 'expand' ? 'shrink_to_expand' : 'expand_to_shrink', series[i].M5)
+  }
+
+  // 2) 放量滞涨 / 缩量回暖：水平（D 在峰值/谷值附近）与边际（近5分钟增量）背离，连续保持 REGIME_HOLD_MIN 分钟
+  let stallStart = -1
+  let recoverStart = -1
+  let runMaxD = null   // D 的当日运行峰值
+  let runMinD = null   // D 的当日运行谷值
+  for (let i = 0; i < series.length; i++) {
+    const s = series[i]
+    if (s.D != null) {
+      runMaxD = runMaxD == null ? s.D : Math.max(runMaxD, s.D)
+      runMinD = runMinD == null ? s.D : Math.min(runMinD, s.D)
+    }
+
+    // 滞涨：累计领先仍在峰值 8 成以上（峰值达昨日同期 3% 以上），近5分钟领先增量却已停增
+    const isStall =
+      s.dInc5 != null && s.yestVol > 0 && runMaxD != null &&
+      runMaxD >= REGIME_SIGNIFICANT * s.yestVol &&
+      s.D >= STALL_PEAK_RATIO * runMaxD &&
+      s.dInc5 <= 0
+
+    // 回暖：累计落后仍在谷值附近（谷度达昨日同期 3% 以上），近5分钟落后幅度已开始收窄；
+    // 增量须严格为正（走平不算回暖），并连续保持 RECOVER_HOLD_MIN 分钟
+    const isRecover =
+      s.dInc5 != null && s.yestVol > 0 && runMinD != null &&
+      runMinD <= -REGIME_SIGNIFICANT * s.yestVol &&
+      s.D <= RECOVER_TROUGH_RATIO * runMinD &&
+      s.dInc5 > 0
+
+    if (isStall) { if (stallStart < 0) stallStart = i }
+    else if (stallStart >= 0) {
+      if (i - stallStart >= REGIME_HOLD_MIN) pushEvent(series[stallStart], 'stall_high', series[stallStart].M5)
+      stallStart = -1
+    }
+    if (isRecover) { if (recoverStart < 0) recoverStart = i }
+    else if (recoverStart >= 0) {
+      if (i - recoverStart >= RECOVER_HOLD_MIN) pushEvent(series[recoverStart], 'recover_low', series[recoverStart].M5)
+      recoverStart = -1
+    }
+  }
+  if (stallStart >= 0 && series.length - stallStart >= REGIME_HOLD_MIN) pushEvent(series[stallStart], 'stall_high', series[stallStart].M5)
+  if (recoverStart >= 0 && series.length - recoverStart >= RECOVER_HOLD_MIN) pushEvent(series[recoverStart], 'recover_low', series[recoverStart].M5)
+
+  events.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
+  return events
+}
+
+// 事件类型元信息：图标 / 文案 / 颜色（量能监控页与综合概览页打标共用）
+const EVENT_META = {
+  surge_expand:      { icon: '🚀', text: '急放量',   color: '#ee5a52', cls: 'text-red-500' },
+  surge_shrink:      { icon: '⚠️', text: '急缩量',   color: '#20bf6b', cls: 'text-green-500' },
+  shrink_to_expand:  { icon: '📈', text: '缩转放',   color: '#ff6b6b', cls: 'text-red-500' },
+  expand_to_shrink:  { icon: '📉', text: '放转缩',   color: '#26de81', cls: 'text-green-500' },
+  stall_high:        { icon: '🟠', text: '放量滞涨', color: '#faad14', cls: 'text-orange-500' },
+  recover_low:       { icon: '🔄', text: '缩量回暖', color: '#14b8a6', cls: 'text-teal-500' }
+}
+
+function eventMeta(type) {
+  return EVENT_META[type] || { icon: '📍', text: type, color: '#999', cls: 'text-muted-foreground' }
+}
+
+// 实盘图事件标注：急放/急缩 + 缩转放/放转缩/放量滞涨/缩量回暖
+// 基于当前分钟数据实时计算，供成交额变动图打标（每次刷新重算，确定性的）
+const chartEvents = computed(() => {
+  if (minuteData.value.length === 0) return []
+  const events = [...detectSurgeEvents(minuteData.value), ...detectRegimeEvents(minuteData.value)]
+  events.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
+  return events
+})
+
+function checkSurgeAlert() {
+  if (!alertEnabled.value) return
+  // 新鲜度门控：非交易时段（含收盘后首次加载）不回放历史事件告警，
+  // 只认「事件恰好发生在最后一个完整分钟」的实时事件
+  if (getMarketPhase() !== 'trading') return
+  const data = minuteData.value
+  const lastIdx = getLastCompleteIndex(data)
+  if (lastIdx < 0) return
+  const events = detectSurgeEvents(data)
+  const ev = events[events.length - 1]
+  if (!ev || ev.time !== data[lastIdx].time) return
+
+  if (ev.type === 'surge_expand') {
+    if (_canAlertMs('surge_expand', SURGE_COOLDOWN_MS)) {
+      _notify('🚀 急放量', `近${SURGE_WINDOW}分钟成交节奏逐分钟抬升（每分钟 +${ev.slope.toFixed(2)}），当前近5分钟成交已达昨日同期的 ${(ev.level * 100).toFixed(0)}%`, 2)
+    }
+  } else if (ev.type === 'surge_shrink') {
+    if (_canAlertMs('surge_shrink', SURGE_COOLDOWN_MS)) {
+      _notify('⚠️ 急缩量', `近${SURGE_WINDOW}分钟成交节奏逐分钟回落（每分钟 -${Math.abs(ev.slope).toFixed(2)}），当前近5分钟成交仅昨日同期的 ${(ev.level * 100).toFixed(0)}%`, 1)
+    }
+  }
+}
+
 function getVolumeStatusDesc() {
   const s = trendStatus.value
   if (s === 'extreme_expanding') return '极端放量'
@@ -825,12 +1133,38 @@ async function fetchData() {
     // 上证指数金叉/死叉检测
     checkIndexCrossAlert()
 
+    // 急放/急缩事件检测
+    checkSurgeAlert()
+
+    // 当日分钟曲线 + 昨日曲线落盘（复盘回放与多日预测用），异步不阻塞渲染
+    persistDailyVolume()
+
     const now = new Date()
     lastUpdate.value = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`
   } catch (e) {
     console.error('量能数据获取失败:', e)
   } finally {
     loading.value = false
+  }
+}
+
+// 落盘当日完整分钟曲线与昨日同期曲线（put 幂等，盘中多次保存持续补全），
+// 落盘后重建多日平均分时占比权重
+async function persistDailyVolume() {
+  try {
+    const completed = minuteData.value.filter(d => d.hasData && !d.isFuture && d.todayVol > 0 && d.yestVol > 0)
+    if (completed.length < 30 || !header.value) return
+    const date = todayDateKey()
+    await saveDailyVolume(
+      date,
+      header.value.today,
+      completed.map(d => [d.time, d.todayVol]),
+      header.value.yesterday,
+      completed.map(d => [d.time, d.yestVol])
+    )
+    historyWeights.value = await buildAvgWeights(date)
+  } catch (e) {
+    console.warn('量能历史落盘失败:', e)
   }
 }
 
@@ -845,6 +1179,40 @@ function toggleAutoRefresh() {
 const todayTotal = computed(() => header.value?.today || 0)
 const yesterdayTotal = computed(() => header.value?.yesterday || 0)
 const predictTotal = computed(() => header.value?.predict || 0)
+
+// 自算全天预测：分时占比 + 贝叶斯收缩（借鉴 ashare-volpulse 算法口径）
+// pred = 已成交 + 剩余昨日量 × 收缩倍率；倍率 = 1 + (累计比率-1) × w/(w+λ)
+// w 为同分钟累计占比：优先用近10日平均占比（IndexedDB 历史），无历史时回退昨日单日；
+// λ 控制对“当前节奏外推”的信任度：开盘初 w 小、收缩强，避免高/低开失真
+const PREDICT_LAMBDA = 0.12
+const selfPredictTotal = computed(() => {
+  const yestTotal = header.value?.yesterday
+  if (!yestTotal || yestTotal <= 0) return 0
+  const data = minuteData.value
+  let last = null
+  for (let i = data.length - 1; i >= 0; i--) {
+    const d = data[i]
+    if (d.hasData && !d.isFuture && d.todayVol > 0 && d.yestVol > 0) { last = d; break }
+  }
+  if (!last) return 0
+  const wAvg = historyWeights.value?.weights?.get(last.time)
+  const w = wAvg != null && wAvg > 0 ? wAvg : last.yestVol / yestTotal   // 同分钟累计占比
+  if (!(w > 0)) return 0
+  if (w >= 1) return last.todayVol           // 已到收盘：预测值即今日实际
+  const cumRatio = last.todayVol / last.yestVol
+  const alpha = w / (w + PREDICT_LAMBDA)
+  const rate = 1 + (cumRatio - 1) * alpha    // 收缩后的剩余时段倍率
+  const remaining = yestTotal - last.yestVol
+  const pred = last.todayVol + remaining * rate
+  return isFinite(pred) && pred > 0 ? pred : 0
+})
+
+// 预测占比所用的历史天数（0 = 回退昨日单日）
+const selfPredictDays = computed(() => historyWeights.value?.days || 0)
+
+// 成交额口径：同花顺 market_analysis 接口实测为沪深A股 + 北证全市场（不含基金）
+// 2026-12-24 实测：接口 12058 亿 = 沪 5404 + 深 6579 + 北证约 75
+const turnoverScope = '沪深A股 + 北证'
 
 // 今日为昨日同期比率（从分钟级数据计算，更准确）
 const vsYesterdaySamePeriod = computed(() => {
@@ -920,6 +1288,14 @@ export function useVolumeMonitor() {
     todayTotal,
     yesterdayTotal,
     predictTotal,
+    selfPredictTotal,
+    selfPredictDays,
+    turnoverScope,
+    sessionActive,
+    chartEvents,
+    eventMeta,
+    events,
+    clearEvents,
     vsYesterdaySamePeriod,
     fetchData,
     toggleAutoRefresh,
