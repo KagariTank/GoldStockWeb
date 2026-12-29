@@ -131,8 +131,11 @@
 
       <!-- ECharts 成交额变动图 + 上证指数分时 -->
       <div v-if="minuteData.length > 0" class="border rounded-lg mb-4 p-2">
-        <div class="px-2 mb-2">
+        <div class="px-2 mb-2 flex items-center flex-wrap gap-2">
           <span class="text-sm font-medium">成交额变动 & 上证指数分时</span>
+          <span v-if="idxStatus.failCount > 0" class="text-xs text-amber-600">
+            指数分时拉取失败（东财限流，已重试 {{ idxStatus.failCount }} 次）{{ idxStatus.staleUntil ? '，显示截至 ' + idxStatus.staleUntil : '' }}
+          </span>
         </div>
         <div ref="diffChartRef" class="w-full" style="height: 300px"></div>
       </div>
@@ -266,6 +269,7 @@ const {
   header,
   minuteData,
   indexData,
+  idxStatus,
   trendLabel,
   trendColor,
   trendIcon,

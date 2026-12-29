@@ -73,9 +73,12 @@
 
           <!-- 成交额变动图 -->
           <div v-if="volMinuteData.length > 0" class="border rounded-lg p-2 flex flex-col">
-            <div class="px-1 mb-1 flex items-center justify-between flex-shrink-0">
+            <div class="px-1 mb-1 flex items-center justify-between flex-shrink-0 flex-wrap gap-1">
               <span class="text-sm font-medium">成交额变动 & 上证分时</span>
-              <span class="text-xs text-muted-foreground">加权/未加权线</span>
+              <span class="text-xs">
+                <span v-if="volIdxStatus.failCount > 0" class="text-amber-600">指数分时拉取失败（东财限流）{{ volIdxStatus.staleUntil ? '，截至 ' + volIdxStatus.staleUntil : '' }}</span>
+                <span v-else class="text-muted-foreground">加权/未加权线</span>
+              </span>
             </div>
             <div ref="diffChartRef" class="w-full" style="height: 320px"></div>
           </div>
@@ -160,6 +163,7 @@ const {
   header: volHeader,
   minuteData: volMinuteData,
   indexData: volIndexData,
+  idxStatus: volIdxStatus,
   trendLabel: volTrendLabel,
   trendColor: volTrendColor,
   trendIcon: volTrendIcon,

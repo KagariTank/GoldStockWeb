@@ -24,6 +24,10 @@ const minuteData = ref([])     // [{ time, todayVol, yestVol, turnoverChange, ra
 // 上证指数分时数据
 const indexData = ref([])      // [{ time, close, average }]
 
+// 指数分时拉取状态（如实展示，失败不清空旧值）
+// idxStatus.failCount：连续失败次数；lastOk：最近一次成功时间（'HH:MM'）；staleSince：数据截止时间
+const idxStatus = ref({ failCount: 0, lastOk: '', staleUntil: '' })
+
 // 趋势状态
 const trendStatus = ref('')    // 'shrinking' | 'expanding' | 'stable' | ''
 const trendLabel = ref('')
@@ -1164,11 +1168,11 @@ function fetchIndexData() {
         const parts = line.split(',')
         if (parts.length < 8) return null
         const timeStr = parts[0].substring(11) // "2026-08-11 13:18" -> "13:18"
-        return {
-          time: timeStr,
-          close: parseFloat(parts[2]),   // 收盘价（蓝线）
-          average: parseFloat(parts[7])  // 均价（黄线）
-        }
+        const close = parseFloat(parts[2])   // 收盘价（蓝线）
+        const average = parseFloat(parts[7])  // 均价（黄线）
+        // 字段缺失/非法（限流返回残段）整行丢弃，避免把坏数据注入曲线
+        if (!isFinite(close) || !isFinite(average)) return null
+        return { time: timeStr, close, average }
       }).filter(Boolean)
       resolve(parsed)
     }
@@ -1224,23 +1228,8 @@ async function fetchData() {
     // 计算分钟增量
     minuteData.value = enrichTrends(computeMinuteData(raw))
 
-    // 拉取上证指数分时数据并匹配到时间轴
-    const idxRaw = await fetchIndexData()
-    if (idxRaw.length > 0) {
-      const idxMap = new Map()
-      for (const item of idxRaw) {
-        idxMap.set(item.time, item)
-      }
-      indexData.value = minuteData.value.map(d => {
-        const idx = idxMap.get(d.time)
-        if (!idx || !d.hasData || d.isFuture) {
-          return { time: d.time, close: null, average: null }
-        }
-        return { time: d.time, close: idx.close, average: idx.average }
-      })
-    } else {
-      indexData.value = minuteData.value.map(d => ({ time: d.time, close: null, average: null }))
-    }
+    // 拉取上证指数分时并合并（含失败重试调度）
+    await refreshIndexData()
 
     // 趋势分析
     analyzeTrend()
@@ -1267,6 +1256,70 @@ async function fetchData() {
   } finally {
     loading.value = false
   }
+}
+
+// ===== 上证指数分时：拉取 + 合并 + 失败重试调度 =====
+// 失败（限流/断网）不降级覆盖：按时间保留上一轮的有效值，新分钟留空；
+//（此前直接整批置 null，一次限流就会把曲线、穿越圆点与面板全部抹掉）
+// 失败后 20s 单独重试指数源（不重拉全量分钟数据），成功即停，非交易时段不重试
+const IDX_RETRY_MS = 20 * 1000
+let _idxRetryTimer = null
+
+async function mergeIndexData(idxRaw) {
+  const idxMap = new Map()
+  for (const item of idxRaw) idxMap.set(item.time, item)
+
+  if (idxMap.size > 0) {
+    indexData.value = minuteData.value.map(d => {
+      const idx = idxMap.get(d.time)
+      if (!idx || !d.hasData || d.isFuture) {
+        return { time: d.time, close: null, average: null }
+      }
+      return { time: d.time, close: idx.close, average: idx.average }
+    })
+    const now = new Date()
+    idxStatus.value = {
+      failCount: 0,
+      lastOk: `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`,
+      staleUntil: ''
+    }
+    return true
+  }
+
+  // 拉取失败：保留旧值，只补空新分钟；记录如实状态供 UI 展示
+  const prevMap = new Map(
+    indexData.value.filter(p => p.close != null && p.average != null).map(p => [p.time, p])
+  )
+  indexData.value = minuteData.value.map(d => {
+    const p = d.hasData && !d.isFuture ? prevMap.get(d.time) : null
+    if (p) return { time: d.time, close: p.close, average: p.average }
+    return { time: d.time, close: null, average: null }
+  })
+  const lastValid = indexData.value.filter(p => p.close != null).pop()
+  idxStatus.value = {
+    failCount: idxStatus.value.failCount + 1,
+    lastOk: idxStatus.value.lastOk,
+    staleUntil: lastValid ? lastValid.time : ''
+  }
+  return false
+}
+
+async function refreshIndexData() {
+  const idxRaw = await fetchIndexData()
+  const ok = await mergeIndexData(idxRaw)
+  if (!ok) {
+    // 东财 push2his 间歇限流：20s 后单独重试指数源，直到成功或收盘
+    if (_idxRetryTimer) clearTimeout(_idxRetryTimer)
+    _idxRetryTimer = setTimeout(async () => {
+      _idxRetryTimer = null
+      if (getMarketPhase() !== 'trading') return
+      await refreshIndexData()
+    }, IDX_RETRY_MS)
+  } else if (_idxRetryTimer) {
+    clearTimeout(_idxRetryTimer)
+    _idxRetryTimer = null
+  }
+  return ok
 }
 
 // 落盘当日完整分钟曲线与昨日同期曲线（put 幂等，盘中多次保存持续补全），
@@ -1393,6 +1446,7 @@ export function useVolumeMonitor() {
     points,
     minuteData,
     indexData,
+    idxStatus,
     trendStatus,
     trendLabel,
     trendColor,
