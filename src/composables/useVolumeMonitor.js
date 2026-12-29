@@ -46,6 +46,7 @@ let _prevCumulativeTrend = ''   // 上一次的累计差额趋势: 'positive' | 
 let _prevDiffDirection = ''     // 上一次的差额变化方向: 'increasing' | 'decreasing' | ''
 let _prevCloseVsAvg = ''       // 上一次收盘价与均价关系: 'above' | 'below' | ''
 let _lastCrossTime = 0         // 上次交叉检测时间戳
+let _lastCrossAlert = null     // 上次已提示的指数穿越 { dir, mi }（缠绕过滤用）
 
 // ===== 交易时段门控 =====
 // 非交易时段不空刷接口；收盘后延长到 15:02 以抓取收盘竞价终态
@@ -93,6 +94,7 @@ const _volumeTimer = createAutoRefreshTimer('volume', {
     _prevDiffDirection = ''
     _prevCloseVsAvg = ''
     _lastCrossTime = 0
+    _lastCrossAlert = null
   },
   onStop: () => {
     _prevTrend = ''
@@ -103,6 +105,7 @@ const _volumeTimer = createAutoRefreshTimer('volume', {
     _prevDiffDirection = ''
     _prevCloseVsAvg = ''
     _lastCrossTime = 0
+    _lastCrossAlert = null
   }
 })
 
@@ -724,50 +727,159 @@ function checkCumulativeDiffAlert() {
   if (cumulativeTrend) _prevCumulativeTrend = cumulativeTrend
 }
 
-// 上证指数加权线与未加权线交叉检测
+// ===== 上证指数加权线(close) × 未加权线(average) 穿越检测 =====
+// 设计三点：
+//  1) 粘连带过滤假破：|加权-未加权| ≤ 未加权×0.02% 视为粘连，带内抖动不产生信号，
+//     只有从带外一侧站到带外另一侧才算一次确认穿越
+//  2) 斜率判主动方：比较穿越时刻两线近 3 个交易分钟的斜率，更陡的一线是主动方
+//     （加权更陡=权重主动；未加权更陡=被动形成）
+//  3) 同上同下：两线同升/同降/一升一降分别标注（如双降中加权抗跌上穿）
+const IDX_CROSS_DEADBAND_PCT = 0.0002  // 粘连带：|加权-未加权| ≤ 未加权×0.02%（约 0.7 点）
+const IDX_SLOPE_WINDOW = 3             // 斜率窗口（交易分钟）
+const IDX_SLOPE_FLAT_PCT = 0.00003     // 走平阈值：|斜率| < 未加权×0.003%/分（约 0.1 点/分）
+const IDX_CROSS_WHIPSAW_MIN = 3        // 反向穿越最短间隔（交易分钟），更近视为缠绕抖动不重复提示
+
+// 纯函数，返回按时间升序的 [{ time, dir:'up'|'down', context, mover, slopeClose, slopeAvg, close, average, gap }]：
+//   cross = 交点插值（两线在此处相等），供打标/画图定位用
+export function detectIndexCrossings(data) {
+  const pts = (data || []).filter(d => d && d.close != null && d.average != null)
+  const events = []
+
+  // 两线近 win 个交易分钟的斜率（点/分）；数据有缺口时取窗口内最远的可用基期
+  const slopeAt = (i, win) => {
+    const t = pts[i]
+    let base = null
+    for (let j = i - 1; j >= 0; j--) {
+      const span = tradingMinuteSpan(pts[j].time, t.time)
+      if (span == null) continue
+      if (span > win) break
+      base = pts[j]
+      if (span === win) break
+    }
+    if (!base) return { sC: null, sA: null }
+    const span = tradingMinuteSpan(base.time, t.time)
+    if (!(span > 0)) return { sC: null, sA: null }
+    return {
+      sC: (t.close - base.close) / span,
+      sA: (t.average - base.average) / span
+    }
+  }
+
+  let side = ''   // 最近一次站到的带外方向：'above' | 'below' | ''
+  let lastOutIdx = -1   // 上一个带外点的下标（新旧两侧均可，用于交点插值）
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]
+    const diff = p.close - p.average
+    const band = Math.abs(p.average) * IDX_CROSS_DEADBAND_PCT
+    if (Math.abs(diff) <= band) { continue }          // 带内 = 粘连，维持原方向，不产生信号
+    const cur = diff > 0 ? 'above' : 'below'
+    const prevOut = lastOutIdx >= 0 ? pts[lastOutIdx] : null
+    lastOutIdx = i
+    if (!side) { side = cur; continue }           // 首个带外点只建立基准
+    if (cur === side) continue
+    side = cur
+
+    const { sC, sA } = slopeAt(i, IDX_SLOPE_WINDOW)
+    const dir = cur === 'above' ? 'up' : 'down'
+    let context = 'unknown'
+    let mover = null
+    if (sC != null && sA != null) {
+      const flat = Math.abs(p.average) * IDX_SLOPE_FLAT_PCT
+      const cUp = sC > flat
+      const cDown = sC < -flat
+      const aUp = sA > flat
+      const aDown = sA < -flat
+      if (cUp && aUp) context = 'both_up'
+      else if (cDown && aDown) context = 'both_down'
+      else if (cUp && aDown) context = 'mixed_up'
+      else if (cDown && aUp) context = 'mixed_down'
+      else context = 'flat'
+      // 主动方：穿越方向上贡献更大的一线
+      if (dir === 'up') mover = sC >= -sA ? 'weighted' : 'unweighted'
+      else mover = -sC >= sA ? 'weighted' : 'unweighted'
+    }
+
+    // 交点插值：穿越几何上发生在上一个带外点（旧侧）与本点（新侧）之间，
+    // 取 gap=0 处的两线公共值；图上标记用该值才能落在视觉交叉处，
+    // 若直接用本分钟的均价，两线此时已分开 1~6 点，标记会偏在一条线上
+    let cross = null
+    if (prevOut) {
+      const gPrev = prevOut.close - prevOut.average
+      const gCur = diff
+      const denom = gPrev - gCur
+      if (denom > 0) {
+        const f = gPrev / denom   // 0..1，落在 (prevOut, p) 之间
+        if (f > 0 && f < 1) cross = prevOut.average + f * (p.average - prevOut.average)
+      }
+    }
+
+    events.push({
+      time: p.time, dir, context, mover,
+      slopeClose: sC, slopeAvg: sA,
+      close: p.close, average: p.average, gap: diff,
+      cross: cross != null ? cross : p.average
+    })
+  }
+  return events
+}
+
 function checkIndexCrossAlert() {
   if (!alertEnabled.value) return
+  // 非交易时段（含收盘后首次加载）不回放历史穿越告警
+  if (getMarketPhase() !== 'trading') return
   const data = indexData.value
   if (!data || data.length < 2) return
-
-  // 只取最后两个有效点（最近一分钟 vs 前一分钟）
   const validPoints = data.filter(d => d.close != null && d.average != null)
   if (validPoints.length < 2) return
+  const last = validPoints[validPoints.length - 1]
 
-  const curr = validPoints[validPoints.length - 1]
-  const prev = validPoints[validPoints.length - 2]
-
-  const currDiff = curr.close - curr.average
-  const prevDiff = prev.close - prev.average
-
-  // 如果没有发生交叉，更新状态并返回
-  if ((prevDiff > 0 && currDiff > 0) || (prevDiff < 0 && currDiff < 0)) {
-    _prevCloseVsAvg = currDiff > 0 ? 'above' : 'below'
+  const events = detectIndexCrossings(data)
+  const ev = events[events.length - 1]
+  if (!ev || ev.time !== last.time) {
+    const diff = last.close - last.average
+    _prevCloseVsAvg = diff > 0 ? 'above' : diff < 0 ? 'below' : _prevCloseVsAvg
     return
   }
 
-  // 避免同一分钟重复提示（通过冷却机制）
   const volDesc = getVolumeStatusDesc()
+  const fmt = v => (v >= 0 ? '+' : '') + v.toFixed(2)
+  const isUp = ev.dir === 'up'
+  const ctxDesc = {
+    both_up: '双线同向上行',
+    both_down: '双线同向下行',
+    mixed_up: '加权上行·未加权下行',
+    mixed_down: '加权下行·未加权上行',
+    flat: '一线走平'
+  }[ev.context] || ''
+  let moverDesc = ''
+  if (ev.mover === 'weighted') moverDesc = isUp ? '加权线斜率更陡，主动上穿（权重股领涨）' : '加权线斜率更陡，主动下穿（权重股领跌）'
+  else if (ev.mover === 'unweighted') moverDesc = isUp ? '未加权线更弱，加权线被动上穿（相对抗跌/走强）' : '未加权线更强，加权线被动下穿（相对走弱）'
 
-  // 加权线从下方穿越未加权线
-  if (prevDiff <= 0 && currDiff > 0) {
-    if (_canAlert('index_weighted_cross_up')) {
-      _notify('🟢 上证指数加权线上穿', `加权线 ${curr.close.toFixed(2)} 上穿未加权线 ${curr.average.toFixed(2)}，当前${volDesc}`, 2)
+  const detail = [ctxDesc, ev.slopeClose != null && ev.slopeAvg != null
+    ? `加权斜率 ${fmt(ev.slopeClose)} / 未加权 ${fmt(ev.slopeAvg)} 点/分` : ''].filter(Boolean).join('，')
+  const body = detail
+    ? `${detail}；${moverDesc}；加权 ${ev.close.toFixed(2)} ${isUp ? '上穿' : '下穿'}未加权 ${ev.average.toFixed(2)}，当前${volDesc}`
+    : `加权线 ${ev.close.toFixed(2)} ${isUp ? '上穿' : '下穿'}未加权线 ${ev.average.toFixed(2)}，当前${volDesc}`
+
+  // 缠绕过滤：距上次提示不足 3 个交易分钟的反向穿越不重复提示（几何上成立，但属于粘连缠绕噪声）
+  const mi = tradingMinuteIndex(ev.time)
+  const whipsaw = _lastCrossAlert && _lastCrossAlert.dir !== ev.dir &&
+    mi != null && _lastCrossAlert.mi != null && (mi - _lastCrossAlert.mi) < IDX_CROSS_WHIPSAW_MIN && (mi - _lastCrossAlert.mi) >= 0
+
+  if (isUp) {
+    if (!whipsaw && _canAlert('index_weighted_cross_up')) {
+      _notify('🟢 上证指数加权线上穿', body, 2)
+      _lastCrossAlert = { dir: 'up', mi }
     }
     _prevCloseVsAvg = 'above'
-    _lastCrossTime = curr.time
-    return
-  }
-
-  // 加权线从上方穿越未加权线
-  if (prevDiff >= 0 && currDiff < 0) {
-    if (_canAlert('index_weighted_cross_down')) {
-      _notify('🔴 上证指数加权线下穿', `加权线 ${curr.close.toFixed(2)} 下穿未加权线 ${curr.average.toFixed(2)}，当前${volDesc}`, 2)
+  } else {
+    if (!whipsaw && _canAlert('index_weighted_cross_down')) {
+      _notify('🔴 上证指数加权线下穿', body, 2)
+      _lastCrossAlert = { dir: 'down', mi }
     }
     _prevCloseVsAvg = 'below'
-    _lastCrossTime = curr.time
-    return
   }
+  _lastCrossTime = last.time
 }
 
 // ===== 事件检测统一口径（与「成交额变动」图同语言）=====
@@ -776,7 +888,8 @@ function checkIndexCrossAlert() {
 //         以昨日同期为基准，不随今日均速漂移，和柱形图的视觉语言一致（volpulse 的 M_W 思路）
 // 返回按时间升序的 [{ time, mi, D, yestVol, M5, dInc5 }]：
 //   dInc5 = D 相对 5 个交易分钟前的增量（>0 领先优势在扩大，<0 在收敛）
-function buildDetectSeries(data) {
+// （导出供页面复用：穿越打标的量能状态也取同一套 M5 口径）
+export function buildDetectSeries(data) {
   const valid = []
   for (const d of data) {
     if (!d || !d.hasData) continue
@@ -876,13 +989,17 @@ export function detectSurgeEvents(data) {
 //   stall_high 放量滞涨：累计领先仍在当日峰值 8 成以上（峰值显著），近5分钟领先增量却停增
 //   recover_low 缩量回暖：累计落后仍在当日谷值附近（谷值显著），近5分钟落后幅度已收窄
 const REGIME_HOLD_MIN = 3        // 滞涨/状态切换需连续保持的分钟数（防抖）
-const RECOVER_HOLD_MIN = 5       // 回暖需连续保持的分钟数（回测显示 3 分钟走平易出假信号）
+const RECOVER_HOLD_MIN = 8       // 回暖需连续保持的分钟数（5 分钟仍出假信号：谷底 5 分钟内的小幅回抽被误判）
 const REGIME_SAME_GAP_MIN = 10   // 同类事件最小间隔（分钟）
 const REGIME_SLOPE_EXPAND = 1.1  // M5 ≥ 此值视为"放"（近5分钟成交为昨日同期 110% 以上）
 const REGIME_SLOPE_SHRINK = 0.9  // M5 < 此值视为"缩"（不足昨日同期 90%）
 const STALL_PEAK_RATIO = 0.8     // 滞涨：D 仍不低于当日峰值 × 0.8
 const RECOVER_TROUGH_RATIO = 0.8 // 回暖：D 仍不高于当日谷值 × 0.8（谷值为负，即仍在谷值附近）
 const REGIME_SIGNIFICANT = 0.03  // 峰值/谷值需达昨日同期成交的 3% 才有判定意义（过滤噪声）
+const RECOVER_REGAIN_RATIO = 0.005 // 回暖：D 自谷值回升须达昨日同期 0.5%（几亿的边际回抽不算回暖）
+const RECOVER_MIN_M5 = 0.95      // 回暖：M5 须回到昨日同期 95% 以上（仍在 0.8× 以下不是回暖）
+const LUNCH_COLD_START = 121     // 午盘 13:01 起的交易分钟索引
+const LUNCH_COLD_END = 130       // 13:10 前午后量能尚未正常（昨日下午开盘常带尖峰，不判定回暖/滞涨）
 
 export function detectRegimeEvents(data) {
   const events = []
@@ -932,13 +1049,17 @@ export function detectRegimeEvents(data) {
       s.D >= STALL_PEAK_RATIO * runMaxD &&
       s.dInc5 <= 0
 
-    // 回暖：累计落后仍在谷值附近（谷度达昨日同期 3% 以上），近5分钟落后幅度已开始收窄；
-    // 增量须严格为正（走平不算回暖），并连续保持 RECOVER_HOLD_MIN 分钟
+    // 回暖：累计落后仍在谷值附近（谷度达昨日同期 3% 以上）、自谷值实质回升
+    // （≥ 昨日同期 0.5%）、M5 回到 0.95 以上，且近5分钟落后幅度在收窄；
+    // 走平不算，须连续保持 RECOVER_HOLD_MIN 分钟；午盘开盘 10 分钟不判定
     const isRecover =
       s.dInc5 != null && s.yestVol > 0 && runMinD != null &&
+      !(s.mi >= LUNCH_COLD_START && s.mi <= LUNCH_COLD_END) &&
       runMinD <= -REGIME_SIGNIFICANT * s.yestVol &&
       s.D <= RECOVER_TROUGH_RATIO * runMinD &&
-      s.dInc5 > 0
+      s.dInc5 > 0 &&
+      s.M5 != null && s.M5 >= RECOVER_MIN_M5 &&
+      (s.D - runMinD) >= RECOVER_REGAIN_RATIO * s.yestVol
 
     if (isStall) { if (stallStart < 0) stallStart = i }
     else if (stallStart >= 0) {

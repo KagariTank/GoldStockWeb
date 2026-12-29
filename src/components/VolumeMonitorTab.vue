@@ -73,17 +73,20 @@
           <div>📈 <span class="text-foreground font-medium">缩转放</span>　近5分钟成交上穿昨日同期 110% 并保持 3 分钟</div>
           <div>📉 <span class="text-foreground font-medium">放转缩</span>　近5分钟成交跌破昨日同期 90% 并保持 3 分钟</div>
           <div>🟠 <span class="text-foreground font-medium">放量滞涨</span>　累计领先仍在当日峰值 8 成以上（峰值≥昨日同期3%），但近5分钟领先幅度停增 3 分钟</div>
-          <div>🔄 <span class="text-foreground font-medium">缩量回暖</span>　累计落后仍在当日谷值附近（谷度≥昨日同期3%），且近5分钟落后幅度持续收窄 5 分钟（走平不算）</div>
+          <div>🔄 <span class="text-foreground font-medium">缩量回暖</span>　累计落后仍在当日谷值附近（谷度≥昨日同期3%），且近5分钟落后幅度实质收窄（自谷值回升≥昨日同期0.5%、M5≥0.95）并保持 8 分钟（走平不算；午盘开盘 10 分钟不判定）</div>
         </div>
         <div class="font-medium mt-3 mb-2">全天预测口径</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
           <div>🔌 <span class="text-foreground font-medium">接口预测</span>　同花顺 predict 字段直给，口径黑盒</div>
           <div>🧮 <span class="text-foreground font-medium">自算预测</span>　昨日分时占比 + 贝叶斯收缩（λ=0.12），午后节奏突变会偏差，仅作对照</div>
         </div>
-        <div class="font-medium mt-3 mb-2">上证指数加权/未加权线信号</div>
+        <div class="font-medium mt-3 mb-2">上证指数加权/未加权线信号（斜率判主动方 + 粘连带过滤抖动）</div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-muted-foreground">
-          <div>🟢 <span class="text-foreground font-medium">加权线上穿</span>　加权线（蓝）上穿未加权线（紫），权重股领涨</div>
-          <div>🔴 <span class="text-foreground font-medium">加权线下穿</span>　加权线（蓝）下穿未加权线（紫），权重股领跌</div>
+          <div>🟢 <span class="text-foreground font-medium">加权线上穿</span>　加权线（蓝）站回未加权线（紫）上方：加权斜率更陡=权重股主动领涨；未加权更弱=加权被动上穿（相对抗跌/走强）</div>
+          <div>🔴 <span class="text-foreground font-medium">加权线下穿</span>　加权线（蓝）跌破未加权线（紫）：加权更陡=权重股主动领跌；未加权更强=加权被动下穿（相对走弱）</div>
+          <div>🧲 <span class="text-foreground font-medium">粘连过滤</span>　两线距离 ≤ 未加权线 0.02%（约 0.7 点）视为粘连带，带内来回抖动不产生信号；确认穿越须跨出带外另一侧，3 分钟内反向再穿不重复提示</div>
+          <div>↕ <span class="text-foreground font-medium">同上同下</span>　按两线近 3 分钟斜率区分双升/双降/一升一降，文案标注（如双线同降中加权抗跌上穿）</div>
+          <div>🏷 <span class="text-foreground font-medium">主语锚定打标</span>　白线=加权线（指数，蓝）、黄线=未加权线（均价，紫）。谁斜率更陡谁就是主语：黄线主动上行穿过白线记「黄线上穿」；白线主动跌穿记「白线下穿」——同一几何交叉主语不同含义不同，不混用；量能 M5（0.97–1.03 平 / >1.03 放 / <0.97 缩）作前缀，图上圆点编号与穿越列表一一对应</div>
         </div>
         <div class="font-medium mt-3 mb-1 text-muted-foreground">参考标准：正常 80%-150%，温和放量 150%-250%，显著放量 >250%，显著缩量 50%-80%，极端缩量 <50%</div>
       </div>
@@ -132,6 +135,25 @@
           <span class="text-sm font-medium">成交额变动 & 上证指数分时</span>
         </div>
         <div ref="diffChartRef" class="w-full" style="height: 300px"></div>
+      </div>
+
+      <!-- 加权/未加权线穿越（狼大口径四象限） -->
+      <div v-if="crossingList.length > 0" class="border rounded-lg mb-4 p-3">
+        <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+          <span class="text-sm font-medium">加权/未加权线穿越 · {{ crossingList.length }} 次<span class="text-xs text-muted-foreground font-normal ml-2">图中圆点编号与下表一致</span></span>
+          <span class="text-xs text-muted-foreground">
+            白线上穿 {{ crossCounts['白线上穿'] }} · 白线下穿 {{ crossCounts['白线下穿'] }} · 黄线上穿 {{ crossCounts['黄线上穿'] }} · 黄线下穿 {{ crossCounts['黄线下穿'] }}<template v-if="crossCounts.other"> · 其他 {{ crossCounts.other }}</template>
+          </span>
+        </div>
+        <div class="space-y-1 max-h-[180px] overflow-auto">
+          <div v-for="c in reversedCrossings" :key="c.time" class="flex items-start gap-2 text-sm">
+            <span class="flex items-center justify-center flex-shrink-0 font-bold"
+              :style="{ width: '16px', height: '16px', marginTop: '2px', borderRadius: '50%', backgroundColor: c.meta.color, color: '#fff', fontSize: '10px', lineHeight: '16px', textAlign: 'center' }">{{ c.no }}</span>
+            <span class="font-mono text-xs text-muted-foreground flex-shrink-0" style="min-width: 44px">{{ c.time }}</span>
+            <span class="flex-shrink-0 font-medium" :style="{ color: c.meta.color }">{{ c.meta.text }}</span>
+            <span class="text-xs text-muted-foreground truncate">{{ c.meta.desc }}<template v-if="c.m5 != null">（M5 {{ (c.m5 * 100).toFixed(0) }}%）</template></span>
+          </div>
+        </div>
       </div>
 
       <!-- 今日异动事件流 -->
@@ -236,6 +258,7 @@ import { init as echartsInit, graphic as echartsGraphic, getInstanceByDom as ech
 import Button from '@/components/ui/Button.vue'
 import { Table, TableHeader, TableBody, TableHead, TableRow, TableCell } from '@/components/ui/Table'
 import { useVolumeMonitor } from '@/composables/useVolumeMonitor.js'
+import { buildCrossingList, buildCrossingMarkPoints, countCrossings } from '@/lib/crossingTags'
 
 const {
   loading,
@@ -278,6 +301,14 @@ const reversedEvents = computed(() => [...events.value].reverse())
 const reversedMinuteData = computed(() => 
   minuteData.value.filter(d => d.hasData && !d.isFuture).reverse()
 )
+
+// ===== 加权/未加权穿越打标（共享模块 @/lib/crossingTags，与综合概览页同口径）=====
+const crossingList = computed(() => buildCrossingList(minuteData.value, indexData.value))
+
+// 编号与图上圆点一一对应（按时间升序 1..n），面板倒序展示时编号保留
+const reversedCrossings = computed(() => [...crossingList.value].reverse())
+
+const crossCounts = computed(() => countCrossings(crossingList.value))
 
 // ===== ECharts 成交额变动图 =====
 const diffChartRef = ref(null)
@@ -474,6 +505,12 @@ const diffChartOption = computed(() => {
         lineStyle: { width: 1.5, color: '#722ed1' },
         itemStyle: { color: '#722ed1' },
         emphasis: { focus: 'series' },
+        markPoint: {
+          symbol: 'circle',
+          symbolSize: 16,
+          animation: false,
+          data: buildCrossingMarkPoints(crossingList.value, { symbolSize: 16 })
+        },
         animationDuration: 300,
         animationEasing: 'linear'
       }

@@ -79,6 +79,25 @@
             </div>
             <div ref="diffChartRef" class="w-full" style="height: 320px"></div>
           </div>
+
+          <!-- 加权/未加权线穿越（共享模块打标，与量能监控页同口径） -->
+          <div v-if="crossingList.length > 0" class="border rounded-lg p-3 flex-shrink-0">
+            <div class="flex items-center justify-between mb-2 flex-wrap gap-2">
+              <span class="text-sm font-medium">加权/未加权线穿越 · {{ crossingList.length }} 次<span class="text-xs text-muted-foreground font-normal ml-2">图中圆点编号与下表一致</span></span>
+              <span class="text-xs text-muted-foreground">
+                白线上穿 {{ crossCounts['白线上穿'] }} · 白线下穿 {{ crossCounts['白线下穿'] }} · 黄线上穿 {{ crossCounts['黄线上穿'] }} · 黄线下穿 {{ crossCounts['黄线下穿'] }}<template v-if="crossCounts.other"> · 其他 {{ crossCounts.other }}</template>
+              </span>
+            </div>
+            <div class="space-y-1 max-h-[150px] overflow-auto">
+              <div v-for="c in reversedCrossings" :key="c.time" class="flex items-start gap-2 text-sm">
+                <span class="flex items-center justify-center flex-shrink-0 font-bold"
+                  :style="{ width: '16px', height: '16px', marginTop: '2px', borderRadius: '50%', backgroundColor: c.meta.color, color: '#fff', fontSize: '10px', lineHeight: '16px', textAlign: 'center' }">{{ c.no }}</span>
+                <span class="font-mono text-xs text-muted-foreground flex-shrink-0" style="min-width: 44px">{{ c.time }}</span>
+                <span class="flex-shrink-0 font-medium" :style="{ color: c.meta.color }">{{ c.meta.text }}</span>
+                <span class="text-xs text-muted-foreground truncate">{{ c.meta.desc }}<template v-if="c.m5 != null">（M5 {{ (c.m5 * 100).toFixed(0) }}%）</template></span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- ========== 下：板块资金流向概览 ========== -->
@@ -132,6 +151,7 @@ import { init as echartsInit, graphic as echartsGraphic, getInstanceByDom as ech
 import Button from '@/components/ui/Button.vue'
 import { useVolumeMonitor } from '@/composables/useVolumeMonitor.js'
 import { useSectorFundFlow } from '@/composables/useSectorFundFlow.js'
+import { buildCrossingList, buildCrossingMarkPoints, countCrossings } from '@/lib/crossingTags'
 
 // ===== 量能监控数据（单例 composable，与 VolumeMonitorTab 共享） =====
 const {
@@ -174,6 +194,11 @@ const {
   getFlowClass: fundGetFlowClass,
   getChangeClass: fundGetChangeClass
 } = useSectorFundFlow()
+
+// ===== 加权/未加权线穿越打标（共享模块，与量能监控页同口径）=====
+const crossingList = computed(() => buildCrossingList(volMinuteData.value, volIndexData.value))
+const reversedCrossings = computed(() => [...crossingList.value].reverse())
+const crossCounts = computed(() => countCrossings(crossingList.value))
 
 // ===== 资金：各类型汇总（从 candleSectorsByType 直接计算） =====
 function buildSummary(type) {
@@ -401,7 +426,13 @@ const diffChartOption = computed(() => {
         showSymbol: false,
         connectNulls: true,
         lineStyle: { width: 1.5, color: '#722ed1' },
-        itemStyle: { color: '#722ed1' }
+        itemStyle: { color: '#722ed1' },
+        markPoint: {
+          symbol: 'circle',
+          symbolSize: 16,
+          animation: false,
+          data: buildCrossingMarkPoints(crossingList.value, { symbolSize: 16 })
+        }
       }
     ]
   }
